@@ -352,7 +352,7 @@ service cloud.firestore {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().stampCount == 0
@@ -373,7 +373,7 @@ service cloud.firestore {
           )
         );
 
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
@@ -412,14 +412,14 @@ service cloud.firestore {
       allow list: if isSignedIn()
         && (resource.data.ownerId == request.auth.uid || isAdmin());
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(vehicleId)
         && isValidVehicle(incoming())
         && (incoming().ownerId == request.auth.uid || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(vehicleId)
         && isValidVehicle(incoming())
         && existing().ownerId == request.auth.uid
@@ -440,7 +440,7 @@ service cloud.firestore {
           'updatedAt'
         ]);
 
-      allow delete: if isVerified()
+      allow delete: if isSignedIn()
         && isValidId(vehicleId)
         && (existing().ownerId == request.auth.uid || isAdmin());
     }
@@ -454,7 +454,7 @@ service cloud.firestore {
       allow list: if isSignedIn()
         && (resource.data.ownerId == request.auth.uid || isAdmin());
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(bookingId)
         && isValidBooking(incoming())
         && incoming().createdAt == request.time
@@ -469,7 +469,7 @@ service cloud.firestore {
           || isAdmin()
         );
 
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(bookingId)
         && isValidBooking(incoming())
         && incoming().ownerId == existing().ownerId
@@ -518,7 +518,7 @@ service cloud.firestore {
       allow list: if isSignedIn()
         && (resource.data.ownerId == request.auth.uid || isAdmin());
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(txId)
         && isValidCardTransaction(incoming())
         && incoming().ownerId == request.auth.uid
@@ -537,14 +537,14 @@ service cloud.firestore {
       allow list: if isSignedIn()
         && (resource.data.recipientId == request.auth.uid || isAdmin());
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(notificationId)
         && isValidNotification(incoming())
         && incoming().read == false
         && incoming().createdAt == request.time
         && (incoming().recipientId == request.auth.uid || isAdmin());
 
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(notificationId)
         && isValidNotification(incoming())
         && existing().recipientId == request.auth.uid
@@ -552,7 +552,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
 
-      allow delete: if isVerified()
+      allow delete: if isSignedIn()
         && isValidId(notificationId)
         && (existing().recipientId == request.auth.uid || isAdmin());
     }
@@ -566,7 +566,7 @@ service cloud.firestore {
       allow list: if isSignedIn()
         && (resource.data.ownerId == request.auth.uid || isAdmin());
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(bookingId)
         && isValidReview(incoming())
         && incoming().bookingId == bookingId
@@ -577,7 +577,7 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/bookings/$(bookingId)).data.ownerId == request.auth.uid
         && get(/databases/$(database)/documents/bookings/$(bookingId)).data.status == 'completed';
 
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(bookingId)
         && isValidReview(incoming())
         && existing().ownerId == request.auth.uid
@@ -593,7 +593,7 @@ service cloud.firestore {
           'updatedAt'
         ]);
 
-      allow delete: if isVerified()
+      allow delete: if isSignedIn()
         && isValidId(bookingId)
         && (existing().ownerId == request.auth.uid || isAdmin());
     }

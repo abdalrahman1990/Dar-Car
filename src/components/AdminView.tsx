@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import type { User } from 'firebase/auth';
+import { sendEmailVerification, type User } from 'firebase/auth';
 import {
   ArrowRight,
   Bell,
@@ -145,6 +145,8 @@ export function AdminView({
   const [seedingDemo, setSeedingDemo] = useState(false);
   const [clearingDemo, setClearingDemo] = useState(false);
   const [adminLightboxPhoto, setAdminLightboxPhoto] = useState<string | null>(null);
+  const [sendingVerify, setSendingVerify] = useState(false);
+  const [verifyMessage, setVerifyMessage] = useState('');
 
   const [recipientId, setRecipientId] = useState('');
   const [alertTitle, setAlertTitle] = useState('');
@@ -397,7 +399,7 @@ export function AdminView({
             onClick={onSignIn}
             className="mt-6 w-full min-h-[50px] px-6 rounded-2xl clay-btn-primary text-sm font-semibold cursor-pointer"
           >
-            تسجيل الدخول عبر Google
+            تسجيل الدخول
           </button>
           <button
             type="button"
@@ -437,6 +439,66 @@ export function AdminView({
               className="min-h-[44px] px-5 rounded-2xl clay-btn-primary text-sm font-semibold cursor-pointer"
             >
               تبديل الحساب
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user.emailVerified) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center px-4">
+        <div className="max-w-md w-full clay-card rounded-[32px] p-8 text-center space-y-4">
+          <div className="flex justify-center">
+            <BrandLogo size="lg" showWordmark={false} />
+          </div>
+          <h1 className="text-xl font-bold text-[#0F2130]">يرجى تأكيد بريد المسؤول</h1>
+          <p className="text-sm text-[#4B6175] leading-relaxed">
+            لحماية لوحة الإدارة، يجب تأكيد البريد الإلكتروني (<span dir="ltr" className="font-medium text-[#0F2130]">{user.email}</span>) قبل عرض أو تعديل بيانات العملاء.
+          </p>
+          {verifyMessage && (
+            <p className="text-xs font-medium text-[#0D5C75] bg-[#DFF0F5] rounded-xl px-3.5 py-2.5">
+              {verifyMessage}
+            </p>
+          )}
+          <div className="flex flex-col gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={sendingVerify}
+              onClick={async () => {
+                setSendingVerify(true);
+                setVerifyMessage('');
+                try {
+                  await sendEmailVerification(user);
+                  setVerifyMessage('تم إرسال رابط التأكيد إلى بريدك الإلكتروني.');
+                } catch {
+                  setVerifyMessage('تعذر إرسال الرابط حالياً. حاول بعد قليل.');
+                } finally {
+                  setSendingVerify(false);
+                }
+              }}
+              className="w-full min-h-[46px] px-5 rounded-2xl clay-btn-primary text-sm font-semibold cursor-pointer disabled:opacity-60"
+            >
+              {sendingVerify ? 'جاري الإرسال...' : 'إرسال رابط تأكيد البريد'}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await user.reload();
+                await user.getIdToken(true);
+                window.location.reload();
+              }}
+              className="w-full min-h-[44px] px-5 rounded-2xl clay-btn-soft text-sm font-medium text-[#0D5C75] cursor-pointer"
+            >
+              تم التأكيد، إعادة التحقق الآن
+            </button>
+            <button
+              type="button"
+              onClick={onExitAdmin}
+              className="min-h-[38px] text-xs font-medium text-[#4B6175] hover:text-[#0F2130] cursor-pointer"
+            >
+              العودة لتطبيق العملاء
             </button>
           </div>
         </div>

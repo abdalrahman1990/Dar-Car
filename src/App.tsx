@@ -4,7 +4,8 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { AuthModal } from './components/AuthModal.tsx';
 import { BrandLogo } from './components/BrandLogo.tsx';
 import { ClayIcon } from './components/ClayIcon.tsx';
 import { AdminView } from './components/AdminView.tsx';
@@ -23,7 +24,7 @@ import {
   WASH_ADDONS,
   type CreditPack,
 } from './lib/catalog.ts';
-import { auth, googleProvider } from './lib/firebase.ts';
+import { auth } from './lib/firebase.ts';
 import { clearDemoData, seedDemoData } from './services/demoSeedService.ts';
 import {
   adminCreateUserProfile,
@@ -104,6 +105,7 @@ function LusterApp() {
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
 
   const [vehicleModalOpen, setVehicleModalOpen] = useState(false);
   const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
@@ -204,7 +206,7 @@ function LusterApp() {
   }, []);
 
   useEffect(() => {
-    if (adminMode && user && isAuthorizedAdminEmail(user.email)) {
+    if (adminMode && user && isAuthorizedAdminEmail(user.email) && user.emailVerified) {
       void loadAdminData();
     }
   }, [adminMode, user, loadAdminData]);
@@ -223,14 +225,9 @@ function LusterApp() {
     setAdminMode(false);
   };
 
-  const handleSignIn = async () => {
+  const handleSignIn = () => {
     setBannerError('');
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (error) {
-      console.error('Sign-in failed:', error);
-      setBannerError('تم إلغاء تسجيل الدخول أو حظره من المتصفح.');
-    }
+    setAuthModalOpen(true);
   };
 
   const handleSignOut = async () => {
@@ -526,6 +523,11 @@ function LusterApp() {
             {toastMessage}
           </div>
         )}
+        <AuthModal
+          open={authModalOpen}
+          onClose={() => setAuthModalOpen(false)}
+          onSuccess={(msg) => showToast(msg)}
+        />
       </>
     );
   }
@@ -568,7 +570,7 @@ function LusterApp() {
         </div>
       )}
 
-      <main className="flex-1 pb-24 lg:pb-12">
+      <main className="flex-1 pb-28 lg:pb-12">
         {!authReady ? (
           <div className="max-w-6xl mx-auto px-4 lg:px-6 py-12">
             <div className="h-64 rounded-3xl clay-card animate-pulse" />
@@ -685,6 +687,12 @@ function LusterApp() {
           setEditingVehicle(null);
         }}
         onSubmit={handleSaveVehicle}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccess={(msg) => showToast(msg)}
       />
     </div>
   );

@@ -208,7 +208,7 @@ export function WashCardView({
             onClick={onSignIn}
             className="mt-6 min-h-[48px] px-7 rounded-2xl clay-btn-primary text-sm font-semibold cursor-pointer"
           >
-            تسجيل الدخول عبر Google
+            تسجيل الدخول
           </button>
         </div>
       </section>

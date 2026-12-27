@@ -11,15 +11,15 @@ interface BrandLogoProps {
 }
 
 const MARK_SIZE_CLASSES: Record<NonNullable<BrandLogoProps['size']>, string> = {
-  xs: 'w-7 h-7 rounded-lg',
-  sm: 'w-9 h-9 rounded-xl',
-  md: 'w-11 h-11 rounded-2xl',
-  lg: 'w-16 h-16 rounded-[20px]',
+  xs: 'w-9 h-9 rounded-xl',
+  sm: 'w-11 h-11 rounded-2xl',
+  md: 'w-14 h-14 rounded-2xl',
+  lg: 'w-20 h-20 rounded-[24px]',
 };
 
 const TEXT_SIZE_CLASSES: Record<NonNullable<BrandLogoProps['size']>, string> = {
-  xs: 'text-sm',
-  sm: 'text-lg',
+  xs: 'text-base',
+  sm: 'text-xl',
   md: 'text-xl',
   lg: 'text-2xl',
 };

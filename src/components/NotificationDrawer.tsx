@@ -158,7 +158,7 @@ export function NotificationDrawer({
                 }}
                 className="mt-5 min-h-[44px] px-6 rounded-2xl clay-btn-primary text-sm font-semibold cursor-pointer"
               >
-                تسجيل الدخول عبر Google
+                تسجيل الدخول
               </button>
             </div>
           ) : loading ? (

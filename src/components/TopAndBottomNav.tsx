@@ -42,7 +42,7 @@ export function TopNav({
     <>
       {/* Desktop Top Bar — claymorphic floating bar */}
       <header className="hidden lg:block sticky top-0 z-30 clay-nav border-b">
-        <div className="max-w-6xl mx-auto h-16 px-6 flex items-center justify-between gap-6">
+        <div className="max-w-6xl mx-auto h-[72px] px-6 flex items-center justify-between gap-6">
           <button
             type="button"
             onClick={() => onTabChange('book')}
@@ -128,8 +128,8 @@ export function TopNav({
         </div>
       </header>
 
-      {/* Mobile Compact Top App Bar (56px) */}
-      <header className="lg:hidden sticky top-0 z-30 h-[56px] px-3.5 clay-nav border-b flex items-center justify-between gap-2">
+      {/* Mobile Compact Top App Bar */}
+      <header className="lg:hidden sticky top-0 z-30 h-[64px] px-3.5 clay-nav border-b flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => onTabChange('book')}
@@ -202,7 +202,7 @@ export function MobileBottomNav({
       aria-label="التنقل الرئيسي"
       className="lg:hidden fixed bottom-0 left-0 right-0 z-40 clay-bottom-nav rounded-t-[26px] pb-safe"
     >
-      <div className="grid grid-cols-4 h-[70px] px-2 items-center gap-1">
+      <div className="grid grid-cols-4 h-[82px] px-2 items-center gap-1">
         {TABS.map((tab) => {
           const active = activeTab === tab.id;
           return (
@@ -210,20 +210,26 @@ export function MobileBottomNav({
               key={tab.id}
               type="button"
               onClick={() => onTabChange(tab.id)}
-              className={`relative flex flex-col items-center justify-center min-h-[54px] rounded-2xl transition-all ${
-                active ? 'clay-card-active text-[#0D5C75]' : 'text-[#5A7084]'
+              className={`relative flex flex-col items-center justify-center min-h-[66px] rounded-2xl transition-all cursor-pointer ${
+                active ? 'text-[#0D5C75]' : 'text-[#5A7084]'
               }`}
             >
               <ClayIcon
                 name={tab.iconName}
-                size="sm"
-                elevated={active}
+                size="md"
+                frameless
                 className={`transition-transform duration-150 ${active ? 'scale-110 -translate-y-0.5' : 'opacity-85'}`}
               />
-              <span className="text-[11px] font-semibold tracking-tight mt-0.5 whitespace-nowrap">
+              <span className={`text-[11px] tracking-tight mt-0.5 whitespace-nowrap ${active ? 'font-bold' : 'font-semibold'}`}>
                 {tab.mobileLabel}
                 {tab.id === 'bookings' && upcomingCount > 0 ? ` (${upcomingCount})` : ''}
               </span>
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-1 w-5 h-1 rounded-full bg-[#0D5C75]"
+                />
+              )}
             </button>
           );
         })}
