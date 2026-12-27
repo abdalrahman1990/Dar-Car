@@ -103,6 +103,14 @@ The app starts on `http://localhost:3000`.
 └── LICENSE
 ```
 
+## Android APK (GitHub Actions)
+
+This repository includes a Capacitor configuration (`capacitor.config.json`) and a GitHub Actions workflow (`.github/workflows/build-android-apk.yml`) that automatically builds a debug APK on every push to `main`/`master` or when triggered manually from the **Actions** tab.
+
+1. Push the repository to GitHub (optionally add `VITE_GOOGLE_MAPS_API_KEY` under **Settings → Secrets and variables → Actions** for live weather forecasts).
+2. Open the **Actions** tab, select **Build Android APK**, and wait for the run to finish (or click **Run workflow**).
+3. Download the **`Dar-and-Car-Android-APK`** artifact to get `Dar-and-Car-debug.apk`.
+
 ## Developer
 
 **Abd Alrahman Alkhoja**
