@@ -1,0 +1,665 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { BrandLogo } from './components/BrandLogo.tsx';
+import { ClayIcon } from './components/ClayIcon.tsx';
+import { AdminView } from './components/AdminView.tsx';
+import { BookingView } from './components/BookingView.tsx';
+import { BookingsView } from './components/BookingsView.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { GarageView } from './components/GarageView.tsx';
+import { NotificationDrawer } from './components/NotificationDrawer.tsx';
+import { MobileBottomNav, TopNav } from './components/TopAndBottomNav.tsx';
+import { VehicleFormModal } from './components/VehicleFormModal.tsx';
+import { WashCardView } from './components/WashCardView.tsx';
+import {
+  getPackageOption,
+  getSizeOption,
+  isAuthorizedAdminEmail,
+  WASH_ADDONS,
+  type CreditPack,
+} from './lib/catalog.ts';
+import { auth, googleProvider } from './lib/firebase.ts';
+import { clearDemoData, seedDemoData } from './services/demoSeedService.ts';
+import {
+  adminCreateUserProfile,
+  adminDeleteUserProfile,
+  adminUpdateBookingStatus,
+  adminUpdateUserProfile,
+  cancelBooking,
+  completeBooking,
+  createBooking,
+  createNotification,
+  deleteNotification,
+  ensureUserProfile,
+  fetchAllBookingsAdmin,
+  fetchAllUsersAdmin,
+  fetchAllVehiclesAdmin,
+  fetchBookings,
+  fetchCardTransactions,
+  fetchNotifications,
+  fetchVehicles,
+  markAllNotificationsRead,
+  markNotificationRead,
+  removeVehicle,
+  rescheduleBooking,
+  saveVehicle,
+  setDefaultVehicle,
+  topUpWashCard,
+} from './services/washService.ts';
+import type {
+  AppTab,
+  Booking,
+  BookingStatus,
+  CardTransaction,
+  LocationType,
+  NotificationCategory,
+  NotificationItem,
+  PackageId,
+  PaymentMethod,
+  UserProfile,
+  Vehicle,
+  VehicleFormInput,
+} from './types/models.ts';
+
+function isAdminRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.location.pathname === '/admin' ||
+    window.location.hash === '#/admin' ||
+    window.location.hash === '#admin'
+  );
+}
+
+function LusterApp() {
+  const [adminMode, setAdminMode] = useState<boolean>(() => isAdminRoute());
+  const [activeTab, setActiveTab] = useState<Exclude<AppTab, 'admin'>>('book');
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [transactions, setTransactions] = useState<CardTransaction[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [dataLoading, setDataLoading] = useState(false);
+
+  const [adminBookings, setAdminBookings] = useState<Booking[]>([]);
+  const [adminVehicles, setAdminVehicles] = useState<Vehicle[]>([]);
+  const [adminCustomers, setAdminCustomers] = useState<UserProfile[]>([]);
+  const [adminLoading, setAdminLoading] = useState(false);
+
+  const [bannerError, setBannerError] = useState('');
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+  const [toastMessage, setToastMessage] = useState('');
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+
+  const [vehicleModalOpen, setVehicleModalOpen] = useState(false);
+  const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
+  const [vehicleSaving, setVehicleSaving] = useState(false);
+  const [preselectedVehicleId, setPreselectedVehicleId] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    window.setTimeout(() => {
+      setToastMessage((prev) => (prev === msg ? '' : prev));
+    }, 3600);
+  }, []);
+
+  const loadAccountData = useCallback(async (activeUser: User) => {
+    setDataLoading(true);
+    setBannerError('');
+    try {
+      const [prof, vehs, bkgs, txs, notifs] = await Promise.all([
+        ensureUserProfile(activeUser),
+        fetchVehicles(activeUser.uid),
+        fetchBookings(activeUser.uid),
+        fetchCardTransactions(activeUser.uid),
+        fetchNotifications(activeUser.uid),
+      ]);
+      setProfile(prof);
+      setVehicles(vehs);
+      setBookings(bkgs);
+      setTransactions(txs);
+      setNotifications(notifs);
+    } catch (error) {
+      console.error('Failed loading account data:', error);
+      setBannerError('تعذر تحميل سياراتك ومواعيدك المحفوظة حالياً.');
+    } finally {
+      setDataLoading(false);
+    }
+  }, []);
+
+  const loadAdminData = useCallback(async () => {
+    if (!auth.currentUser || !isAuthorizedAdminEmail(auth.currentUser.email)) return;
+    setAdminLoading(true);
+    try {
+      const [allBkgs, allVehs, allUsers] = await Promise.all([
+        fetchAllBookingsAdmin(),
+        fetchAllVehiclesAdmin(),
+        fetchAllUsersAdmin(),
+      ]);
+      setAdminBookings(allBkgs);
+      setAdminVehicles(allVehs);
+      setAdminCustomers(allUsers);
+    } catch (error) {
+      console.error('Failed loading admin data:', error);
+      setBannerError('تعذر تحميل بيانات لوحة الإدارة حالياً.');
+    } finally {
+      setAdminLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (nextUser) {
+        void loadAccountData(nextUser);
+      } else {
+        setProfile(null);
+        setVehicles([]);
+        setBookings([]);
+        setTransactions([]);
+        setNotifications([]);
+        setAdminBookings([]);
+        setAdminVehicles([]);
+        setAdminCustomers([]);
+      }
+    });
+    return unsubscribe;
+  }, [loadAccountData]);
+
+  useEffect(() => {
+    const syncRoute = () => setAdminMode(isAdminRoute());
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+  }, []);
+
+  useEffect(() => {
+    if (adminMode && user && isAuthorizedAdminEmail(user.email)) {
+      void loadAdminData();
+    }
+  }, [adminMode, user, loadAdminData]);
+
+  const openAdminConsole = () => {
+    window.location.hash = '#/admin';
+    setAdminMode(true);
+  };
+
+  const exitAdminConsole = () => {
+    if (window.location.pathname === '/admin') {
+      window.history.pushState({}, '', '/');
+    } else {
+      window.location.hash = '';
+    }
+    setAdminMode(false);
+  };
+
+  const handleSignIn = async () => {
+    setBannerError('');
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      console.error('Sign-in failed:', error);
+      setBannerError('تم إلغاء تسجيل الدخول أو حظره من المتصفح.');
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setActiveTab('book');
+  };
+
+  const handleSaveVehicle = async (input: VehicleFormInput, editingId?: string) => {
+    if (!user) return;
+    setVehicleSaving(true);
+    try {
+      await saveVehicle(user.uid, input, vehicles, editingId);
+      const refreshed = await fetchVehicles(user.uid);
+      setVehicles(refreshed);
+      showToast(editingId ? 'تم تحديث بيانات السيارة' : 'تم حفظ السيارة في مرآبك');
+    } finally {
+      setVehicleSaving(false);
+    }
+  };
+
+  const handleSetDefaultVehicle = async (vehId: string) => {
+    if (!user) return;
+    await setDefaultVehicle(vehId, vehicles);
+    setVehicles(await fetchVehicles(user.uid));
+    showToast('تم تحديث السيارة الافتراضية');
+  };
+
+  const handleDeleteVehicle = async (vehId: string) => {
+    if (!user) return;
+    await removeVehicle(vehId);
+    setVehicles(await fetchVehicles(user.uid));
+    showToast('تم حذف السيارة');
+  };
+
+  const handleCreateBooking = async (payload: {
+    existingVehicleId?: string;
+    newVehicleInput?: VehicleFormInput;
+    packageId: PackageId;
+    addonIds: string[];
+    locationType: LocationType;
+    locationAddress: string;
+    date: string;
+    timeSlot: string;
+    paymentMethod: PaymentMethod;
+    notes: string;
+  }) => {
+    if (!user || !profile) {
+      throw new Error('يرجى تسجيل الدخول أولاً.');
+    }
+    const pkg = getPackageOption(payload.packageId);
+    const chosenSize = payload.existingVehicleId
+      ? vehicles.find((v) => v.id === payload.existingVehicleId)?.size ?? 'midsize'
+      : payload.newVehicleInput?.size ?? 'midsize';
+    const sizeSurcharge = getSizeOption(chosenSize).surcharge;
+    const pickedAddons = WASH_ADDONS.filter((a) => payload.addonIds.includes(a.id));
+    const addonTotal = pickedAddons.reduce((sum, a) => sum + a.price, 0);
+    const durationMinutes = pkg.durationMinutes + pickedAddons.reduce((sum, a) => sum + a.durationMinutes, 0);
+
+    const res = await createBooking({
+      uid: user.uid,
+      profile,
+      existingVehicleId: payload.existingVehicleId,
+      newVehicleInput: payload.newVehicleInput,
+      existingVehicles: vehicles,
+      pkg,
+      addonIds: payload.addonIds,
+      addonTotal,
+      sizeSurcharge,
+      durationMinutes,
+      locationType: payload.locationType,
+      locationAddress: payload.locationAddress,
+      date: payload.date,
+      timeSlot: payload.timeSlot,
+      paymentMethod: payload.paymentMethod,
+      notes: payload.notes,
+    });
+
+    await loadAccountData(user);
+    showToast(`تم تأكيد الحجز ${res.confirmationCode}`);
+    return { confirmationCode: res.confirmationCode };
+  };
+
+  const handleReschedule = async (
+    bookingId: string,
+    date: string,
+    timeSlot: string,
+    locationAddress: string,
+    notes: string,
+  ) => {
+    if (!user) return;
+    await rescheduleBooking(bookingId, date, timeSlot, locationAddress, notes, user.uid);
+    await loadAccountData(user);
+    showToast('تم إعادة جدولة الموعد');
+  };
+
+  const handleCancelBooking = async (bookingId: string) => {
+    if (!user) return;
+    await cancelBooking(bookingId, user.uid);
+    await loadAccountData(user);
+    showToast('تم إلغاء الموعد');
+  };
+
+  const handleCompleteBooking = async (bookingId: string) => {
+    if (!user) return;
+    await completeBooking(bookingId, user.uid);
+    await loadAccountData(user);
+    showToast('تم تحديد الغسيل كمكتمل');
+  };
+
+  const handleTopUp = async (pack: CreditPack) => {
+    if (!user || !profile) return;
+    await topUpWashCard(user.uid, profile, pack);
+    await loadAccountData(user);
+    showToast(`تمت إضافة ${pack.credits} رصيد غسيل`);
+  };
+
+  const handleMarkNotifRead = async (id: string) => {
+    await markNotificationRead(id);
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+  };
+
+  const handleMarkAllNotifsRead = async () => {
+    await markAllNotificationsRead(notifications);
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+  };
+
+  const handleDeleteNotif = async (id: string) => {
+    await deleteNotification(id);
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const handleAdminStatusUpdate = async (booking: Booking, nextStatus: BookingStatus) => {
+    await adminUpdateBookingStatus(booking, nextStatus);
+    await Promise.all([loadAdminData(), user ? loadAccountData(user) : Promise.resolve()]);
+    showToast('تم تحديث الحالة وإشعار العميل');
+  };
+
+  const handleAdminSendNotification = async (args: {
+    recipientId: string;
+    title: string;
+    body: string;
+    category: NotificationCategory;
+  }) => {
+    await createNotification(args);
+    if (user && args.recipientId === user.uid) {
+      setNotifications(await fetchNotifications(user.uid));
+    }
+    showToast('تم إرسال الإشعار');
+  };
+
+  const handleAdminCreateUser = async (input: {
+    displayName: string;
+    email: string;
+    washCredits: number;
+    tier: UserProfile['tier'];
+  }) => {
+    const created = await adminCreateUserProfile(input);
+    setAdminCustomers((prev) => [created, ...prev]);
+    showToast('تمت إضافة المستخدم بنجاح');
+    return created;
+  };
+
+  const handleAdminUpdateUser = async (
+    uid: string,
+    input: {
+      displayName: string;
+      washCredits: number;
+      tier: UserProfile['tier'];
+    },
+  ) => {
+    await adminUpdateUserProfile(uid, input);
+    await Promise.all([loadAdminData(), user && uid === user.uid ? loadAccountData(user) : Promise.resolve()]);
+    showToast('تم تحديث بيانات المستخدم');
+  };
+
+  const handleAdminDeleteUser = async (uid: string) => {
+    await adminDeleteUserProfile(uid);
+    setAdminCustomers((prev) => prev.filter((c) => c.uid !== uid));
+    showToast('تم حذف ملف المستخدم');
+  };
+
+  const handleSeedDemoData = async () => {
+    if (!user) return;
+    setBannerError('');
+    try {
+      const { addedCount } = await seedDemoData(user.uid);
+      await Promise.all([loadAdminData(), loadAccountData(user)]);
+      showToast(
+        addedCount > 0
+          ? `تمت إضافة ${addedCount} سجل تجريبي بنجاح`
+          : 'البيانات التجريبية مضافة بالفعل',
+      );
+    } catch (error) {
+      console.error('Failed seeding demo data:', error);
+      setBannerError('تعذر إضافة البيانات التجريبية. تأكد من صلاحيات المسؤول وحاول مرة أخرى.');
+    }
+  };
+
+  const handleClearDemoData = async () => {
+    if (!user) return;
+    setBannerError('');
+    try {
+      const { removedCount } = await clearDemoData(user.uid);
+      await Promise.all([loadAdminData(), loadAccountData(user)]);
+      showToast(
+        removedCount > 0
+          ? `تم حذف ${removedCount} سجل تجريبي`
+          : 'لا توجد بيانات تجريبية لحذفها',
+      );
+    } catch (error) {
+      console.error('Failed clearing demo data:', error);
+      setBannerError('تعذر حذف البيانات التجريبية. يرجى المحاولة مرة أخرى.');
+    }
+  };
+
+  const isAdmin = isAuthorizedAdminEmail(user?.email);
+
+  const upcomingCount = bookings.filter(
+    (b) => b.status === 'confirmed' || b.status === 'in_progress',
+  ).length;
+  const unreadNotifications = notifications.filter((n) => !n.read).length;
+
+  const quotaBanner = mapsQuotaExceeded ? (
+    <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+      <span>
+        تم الوصول إلى حد استخدام Google Maps Platform. إذا كنت مالك التطبيق، يمكنك زيارة{' '}
+        <a
+          href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline font-semibold text-amber-950 hover:text-amber-800"
+        >
+          موقع مطوري الخرائط
+        </a>{' '}
+        للاطلاع على تعليمات تحديث حسابك.
+      </span>
+    </div>
+  ) : null;
+
+  if (adminMode) {
+    return (
+      <>
+        {quotaBanner}
+        {bannerError && (
+          <div className="bg-[#FEF2F2] border-b border-[#FECACA] text-[#991B1B] px-4 py-2.5 text-xs md:text-sm flex items-center justify-between gap-4 sticky top-0 z-50">
+            <span>{bannerError}</span>
+            <button
+              type="button"
+              onClick={() => setBannerError('')}
+              className="text-xs font-semibold underline shrink-0 cursor-pointer"
+            >
+              إغلاق
+            </button>
+          </div>
+        )}
+        <AdminView
+          user={user}
+          bookings={adminBookings}
+          vehicles={adminVehicles}
+          customers={adminCustomers}
+          loading={adminLoading}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+          onExitAdmin={exitAdminConsole}
+          onRefresh={loadAdminData}
+          onUpdateBookingStatus={handleAdminStatusUpdate}
+          onSendNotification={handleAdminSendNotification}
+          onCreateUser={handleAdminCreateUser}
+          onUpdateUser={handleAdminUpdateUser}
+          onDeleteUser={handleAdminDeleteUser}
+          onSeedDemoData={handleSeedDemoData}
+          onClearDemoData={handleClearDemoData}
+        />
+        {toastMessage && (
+          <div className="fixed bottom-6 start-6 z-50 px-4 py-2.5 rounded-xl bg-[#0D1B24] text-white text-sm font-medium shadow-lg whitespace-nowrap">
+            {toastMessage}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-screen text-[#0F2130] flex flex-col">
+      {quotaBanner}
+      <TopNav
+        activeTab={activeTab}
+        onTabChange={(tab) => setActiveTab(tab as Exclude<AppTab, 'admin'>)}
+        user={user}
+        profile={profile}
+        isAdmin={isAdmin}
+        upcomingCount={upcomingCount}
+        unreadNotifications={unreadNotifications}
+        onOpenNotifications={() => setNotifDrawerOpen(true)}
+        onOpenAdmin={openAdminConsole}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+      />
+
+      {bannerError && (
+        <div className="max-w-6xl w-full mx-auto px-4 lg:px-6 pt-3">
+          <div className="flex items-center justify-between gap-4 bg-[#FEF2F2] text-[#991B1B] text-sm px-4 py-3 rounded-xl">
+            <span>{bannerError}</span>
+            <button
+              type="button"
+              onClick={() => setBannerError('')}
+              className="text-xs font-medium underline shrink-0 cursor-pointer"
+            >
+              إغلاق
+            </button>
+          </div>
+        </div>
+      )}
+
+      {toastMessage && (
+        <div className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#0D1B24] text-white text-sm font-medium shadow-lg whitespace-nowrap">
+          {toastMessage}
+        </div>
+      )}
+
+      <main className="flex-1 pb-24 lg:pb-12">
+        {!authReady ? (
+          <div className="max-w-6xl mx-auto px-4 lg:px-6 py-12">
+            <div className="h-64 rounded-3xl clay-card animate-pulse" />
+          </div>
+        ) : activeTab === 'book' ? (
+          <BookingView
+            user={user}
+            profile={profile}
+            vehicles={vehicles}
+            preselectedVehicleId={preselectedVehicleId}
+            onClearPreselect={() => setPreselectedVehicleId(null)}
+            onSignIn={handleSignIn}
+            onCreateBooking={handleCreateBooking}
+            onGoToBookings={() => setActiveTab('bookings')}
+            onGoToCard={() => setActiveTab('card')}
+          />
+        ) : activeTab === 'garage' ? (
+          <GarageView
+            user={user}
+            vehicles={vehicles}
+            loading={dataLoading}
+            onSignIn={handleSignIn}
+            onAddVehicle={() => {
+              setEditingVehicle(null);
+              setVehicleModalOpen(true);
+            }}
+            onEditVehicle={(veh) => {
+              setEditingVehicle(veh);
+              setVehicleModalOpen(true);
+            }}
+            onSetDefault={handleSetDefaultVehicle}
+            onDeleteVehicle={handleDeleteVehicle}
+            onBookWithVehicle={(vehId) => {
+              setPreselectedVehicleId(vehId);
+              setActiveTab('book');
+            }}
+          />
+        ) : activeTab === 'bookings' ? (
+          <BookingsView
+            user={user}
+            bookings={bookings}
+            loading={dataLoading}
+            onSignIn={handleSignIn}
+            onGoToBook={() => setActiveTab('book')}
+            onReschedule={handleReschedule}
+            onCancel={handleCancelBooking}
+            onComplete={handleCompleteBooking}
+          />
+        ) : (
+          <WashCardView
+            user={user}
+            profile={profile}
+            vehicles={vehicles}
+            transactions={transactions}
+            loading={dataLoading}
+            onSignIn={handleSignIn}
+            onTopUp={handleTopUp}
+            onGoToGarage={() => setActiveTab('garage')}
+          />
+        )}
+      </main>
+
+      <footer className="clay-nav border-t mb-16 lg:mb-0">
+        <div className="max-w-6xl mx-auto px-4 lg:px-6 py-4 flex items-center justify-between text-xs text-[#4B6175]">
+          <span className="inline-flex items-center gap-2 font-medium text-[#0F2130]">
+            <BrandLogo size="xs" showWordmark={false} />
+            <span>
+              <bdi dir="ltr" className="font-bold">
+                Dar &amp; Car
+              </bdi>{' '}
+              لغسيل السيارات
+            </span>
+          </span>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={openAdminConsole}
+              className="inline-flex items-center gap-2 font-semibold text-[#0D5C75] hover:underline transition-colors cursor-pointer"
+            >
+              <ClayIcon name="shield" size="xs" />
+              <span>بوابة لوحة الإدارة</span>
+            </button>
+          )}
+        </div>
+      </footer>
+
+      <MobileBottomNav
+        activeTab={activeTab}
+        onTabChange={(tab) => setActiveTab(tab as Exclude<AppTab, 'admin'>)}
+        upcomingCount={upcomingCount}
+      />
+
+      <NotificationDrawer
+        open={notifDrawerOpen}
+        notifications={notifications}
+        loading={dataLoading}
+        signedIn={Boolean(user)}
+        onClose={() => setNotifDrawerOpen(false)}
+        onSignIn={handleSignIn}
+        onMarkRead={handleMarkNotifRead}
+        onMarkAllRead={handleMarkAllNotifsRead}
+        onDelete={handleDeleteNotif}
+      />
+
+      <VehicleFormModal
+        open={vehicleModalOpen}
+        editingVehicle={editingVehicle}
+        saving={vehicleSaving}
+        onClose={() => {
+          setVehicleModalOpen(false);
+          setEditingVehicle(null);
+        }}
+        onSubmit={handleSaveVehicle}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <LusterApp />
+    </ErrorBoundary>
+  );
+}

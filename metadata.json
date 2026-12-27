@@ -1,0 +1,6 @@
+{
+  "name": "Luster — Car Wash & Wash Card",
+  "description": "Mobile-first car wash booking and digital wash card app. Save your vehicle's type, size, and color, schedule appointments, and manage wash credits.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

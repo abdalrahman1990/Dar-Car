@@ -1,0 +1,496 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Bootstrapped admin verified via email_verified == true or trusted /admins/{uid} doc
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        || request.auth.token.email == 'aiacount161@gmail.com'
+      );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidNumber(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    // Entity validators (never reference existing() or diff() inside these helpers)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'cardNumber',
+          'tier',
+          'washCredits',
+          'stampCount',
+          'totalWashes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'cardNumber',
+          'tier',
+          'washCredits',
+          'stampCount',
+          'totalWashes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidString(data.displayName, 1, 80)
+        && isValidString(data.email, 3, 120)
+        && isValidString(data.cardNumber, 4, 32)
+        && data.cardNumber.matches('^[A-Z0-9\\-]+$')
+        && data.tier in ['standard', 'silver', 'gold']
+        && isValidNumber(data.washCredits, 0, 500)
+        && isValidNumber(data.stampCount, 0, 6)
+        && isValidNumber(data.totalWashes, 0, 10000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVehicle(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'nickname',
+          'makeModel',
+          'vehicleType',
+          'size',
+          'color',
+          'colorHex',
+          'plateNumber',
+          'year',
+          'notes',
+          'isDefault',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'nickname',
+          'makeModel',
+          'vehicleType',
+          'size',
+          'color',
+          'colorHex',
+          'plateNumber',
+          'year',
+          'notes',
+          'isDefault',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidString(data.nickname, 1, 60)
+        && isValidString(data.makeModel, 1, 80)
+        && data.vehicleType in ['sedan', 'hatchback', 'suv', 'crossover', 'truck', 'van', 'coupe', 'convertible']
+        && data.size in ['compact', 'midsize', 'full', 'xl']
+        && isValidString(data.color, 2, 40)
+        && isValidString(data.colorHex, 7, 7)
+        && data.colorHex.matches('^#[0-9A-Fa-f]{6}$')
+        && isValidString(data.plateNumber, 1, 16)
+        && data.plateNumber.matches('^[A-Z0-9 \\-]+$')
+        && isValidNumber(data.year, 1960, 2030)
+        && isValidString(data.notes, 0, 240)
+        && data.isDefault is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCarSnapshot(snap) {
+      return snap is map
+        && snap.keys().hasAll(['makeModel', 'vehicleType', 'size', 'color', 'colorHex', 'plateNumber'])
+        && snap.keys().hasOnly(['makeModel', 'vehicleType', 'size', 'color', 'colorHex', 'plateNumber'])
+        && isValidString(snap.makeModel, 1, 80)
+        && snap.vehicleType in ['sedan', 'hatchback', 'suv', 'crossover', 'truck', 'van', 'coupe', 'convertible']
+        && snap.size in ['compact', 'midsize', 'full', 'xl']
+        && isValidString(snap.color, 2, 40)
+        && isValidString(snap.colorHex, 7, 7)
+        && snap.colorHex.matches('^#[0-9A-Fa-f]{6}$')
+        && isValidString(snap.plateNumber, 1, 16)
+        && snap.plateNumber.matches('^[A-Z0-9 \\-]+$');
+    }
+
+    function isValidAddonsList(addons) {
+      return addons is list
+        && addons.size() <= 6
+        && (addons.size() == 0 || (addons[0] is string && addons[0].size() >= 1 && addons[0].size() <= 40));
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'vehicleId',
+          'confirmationCode',
+          'carSnapshot',
+          'packageId',
+          'packageName',
+          'addons',
+          'locationType',
+          'locationAddress',
+          'date',
+          'timeSlot',
+          'durationMinutes',
+          'basePrice',
+          'sizeSurcharge',
+          'addonsTotal',
+          'totalPrice',
+          'paymentMethod',
+          'status',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'vehicleId',
+          'confirmationCode',
+          'carSnapshot',
+          'packageId',
+          'packageName',
+          'addons',
+          'locationType',
+          'locationAddress',
+          'date',
+          'timeSlot',
+          'durationMinutes',
+          'basePrice',
+          'sizeSurcharge',
+          'addonsTotal',
+          'totalPrice',
+          'paymentMethod',
+          'status',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidId(data.vehicleId)
+        && isValidString(data.confirmationCode, 4, 20)
+        && data.confirmationCode.matches('^[A-Z0-9\\-]+$')
+        && isValidCarSnapshot(data.carSnapshot)
+        && data.packageId in ['express', 'signature', 'detail', 'ceramic']
+        && isValidString(data.packageName, 2, 60)
+        && isValidAddonsList(data.addons)
+        && data.locationType in ['studio', 'mobile']
+        && isValidString(data.locationAddress, 2, 160)
+        && isValidString(data.date, 10, 10)
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isValidString(data.timeSlot, 4, 20)
+        && isValidNumber(data.durationMinutes, 15, 360)
+        && isValidNumber(data.basePrice, 1, 1000)
+        && isValidNumber(data.sizeSurcharge, 0, 200)
+        && isValidNumber(data.addonsTotal, 0, 500)
+        && isValidNumber(data.totalPrice, 0, 2000)
+        && data.paymentMethod in ['wash_card', 'card_at_bay']
+        && data.status in ['confirmed', 'in_progress', 'completed', 'cancelled']
+        && isValidString(data.notes, 0, 240)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCardTransaction(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'txType',
+          'title',
+          'creditsDelta',
+          'amountUsd',
+          'bookingId',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'txType',
+          'title',
+          'creditsDelta',
+          'amountUsd',
+          'bookingId',
+          'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.txType in ['top_up', 'redemption', 'loyalty_reward']
+        && isValidString(data.title, 2, 80)
+        && isValidNumber(data.creditsDelta, -10, 50)
+        && isValidNumber(data.amountUsd, 0, 1000)
+        && isValidString(data.bookingId, 0, 128)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'recipientId',
+          'title',
+          'body',
+          'category',
+          'bookingId',
+          'read',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'recipientId',
+          'title',
+          'body',
+          'category',
+          'bookingId',
+          'read',
+          'createdAt'
+        ])
+        && isValidId(data.recipientId)
+        && isValidString(data.title, 2, 80)
+        && isValidString(data.body, 2, 240)
+        && data.category in ['booking', 'status', 'card', 'system']
+        && isValidString(data.bookingId, 0, 128)
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    // /users/{userId} — private PII + wash card balance
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().stampCount == 0
+        && incoming().totalWashes == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isOwner(userId)
+            && incoming().uid == request.auth.uid
+            && incoming().email == request.auth.token.email
+            && incoming().washCredits == 0
+            && incoming().tier == 'standard'
+          )
+          || (
+            isAdmin()
+            && incoming().uid == userId
+          )
+        );
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().cardNumber == existing().cardNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'washCredits', 'tier', 'updatedAt']))
+          || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['washCredits', 'tier', 'updatedAt'])
+            && incoming().washCredits > existing().washCredits
+            && incoming().washCredits - existing().washCredits <= 50
+          )
+          || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['washCredits', 'stampCount', 'totalWashes', 'tier', 'updatedAt'])
+            && incoming().washCredits <= existing().washCredits
+            && existing().washCredits - incoming().washCredits <= 1
+            && incoming().totalWashes >= existing().totalWashes
+            && incoming().totalWashes - existing().totalWashes <= 1
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // /vehicles/{vehicleId} — saved cars with size, color, type
+    match /vehicles/{vehicleId} {
+      allow get: if isSignedIn()
+        && isValidId(vehicleId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(vehicleId)
+        && isValidVehicle(incoming())
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(vehicleId)
+        && isValidVehicle(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nickname',
+          'makeModel',
+          'vehicleType',
+          'size',
+          'color',
+          'colorHex',
+          'plateNumber',
+          'year',
+          'notes',
+          'isDefault',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerified()
+        && isValidId(vehicleId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // /bookings/{bookingId} — scheduled car wash appointments
+    match /bookings/{bookingId} {
+      allow get: if isSignedIn()
+        && isValidId(bookingId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(bookingId)
+        && isValidBooking(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/vehicles/$(incoming().vehicleId))
+        && (
+          (
+            incoming().ownerId == request.auth.uid
+            && incoming().status == 'confirmed'
+            && getAfter(/databases/$(database)/documents/vehicles/$(incoming().vehicleId)).data.ownerId == request.auth.uid
+          )
+          || isAdmin()
+        );
+
+      allow update: if isVerified()
+        && isValidId(bookingId)
+        && isValidBooking(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().vehicleId == existing().vehicleId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Admin operational updates (status progression, bay rescheduling, notes)
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'date', 'timeSlot', 'locationAddress', 'notes', 'updatedAt'])
+          )
+          // Customer actions with terminal state locking
+          || (
+            existing().ownerId == request.auth.uid
+            && existing().status != 'completed'
+            && existing().status != 'cancelled'
+            && (
+              (
+                existing().status == 'confirmed'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'timeSlot', 'locationAddress', 'notes', 'updatedAt'])
+              )
+              || (
+                existing().status == 'confirmed'
+                && incoming().status == 'cancelled'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              )
+              || (
+                (existing().status == 'confirmed' || existing().status == 'in_progress')
+                && incoming().status == 'completed'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(bookingId) && bookingId.matches('^demo_.*$');
+    }
+
+    // /cardTransactions/{txId} — append-only wash card ledger
+    match /cardTransactions/{txId} {
+      allow get: if isSignedIn()
+        && isValidId(txId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(txId)
+        && isValidCardTransaction(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // /notifications/{notificationId} — user notification inbox
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn()
+        && isValidId(notificationId)
+        && (existing().recipientId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (resource.data.recipientId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && (incoming().recipientId == request.auth.uid || isAdmin());
+
+      allow update: if isVerified()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && existing().recipientId == request.auth.uid
+        && incoming().recipientId == existing().recipientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+      allow delete: if isVerified()
+        && isValidId(notificationId)
+        && (existing().recipientId == request.auth.uid || isAdmin());
+    }
+  }
+}

@@ -1,0 +1,428 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated driver profile containing private contact info and digital wash card balance.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Full display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Verified account email address."
+        },
+        "cardNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$",
+          "description": "Digital wash card membership code."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["standard", "silver", "gold"],
+          "description": "Membership tier derived from wash card usage."
+        },
+        "washCredits": {
+          "type": "number",
+          "description": "Prepaid single-wash credits available on the digital card (0 to 500)."
+        },
+        "stampCount": {
+          "type": "number",
+          "description": "Loyalty stamps collected toward the next free wash (0 to 6)."
+        },
+        "totalWashes": {
+          "type": "number",
+          "description": "Lifetime completed or booked washes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "cardNumber",
+        "tier",
+        "washCredits",
+        "stampCount",
+        "totalWashes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Saved vehicle record with body type, size category, paint color, and license plate.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Friendly label for the vehicle."
+        },
+        "makeModel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Vehicle make and model."
+        },
+        "vehicleType": {
+          "type": "string",
+          "enum": ["sedan", "hatchback", "suv", "crossover", "truck", "van", "coupe", "convertible"],
+          "description": "Body style classification."
+        },
+        "size": {
+          "type": "string",
+          "enum": ["compact", "midsize", "full", "xl"],
+          "description": "Vehicle footprint size used for wash pricing."
+        },
+        "color": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "description": "Paint color name."
+        },
+        "colorHex": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Hex swatch representing the exterior paint color."
+        },
+        "plateNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9 \\-]+$",
+          "description": "License plate characters."
+        },
+        "year": {
+          "type": "number",
+          "description": "Model year (1960 to 2030)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Care notes such as matte paint or roof rack."
+        },
+        "isDefault": {
+          "type": "boolean",
+          "description": "Whether this vehicle is pre-selected for quick booking."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "nickname",
+        "makeModel",
+        "vehicleType",
+        "size",
+        "color",
+        "colorHex",
+        "plateNumber",
+        "year",
+        "notes",
+        "isDefault",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Scheduled car wash appointment with car snapshot, package details, time slot, and payment method.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "vehicleId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Referenced vehicle document ID."
+        },
+        "confirmationCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9\\-]+$",
+          "description": "Human-readable booking code."
+        },
+        "carSnapshot": {
+          "type": "object",
+          "description": "Point-in-time summary of vehicle make, type, size, color, and plate."
+        },
+        "packageId": {
+          "type": "string",
+          "enum": ["express", "signature", "detail", "ceramic"],
+          "description": "Selected wash package identifier."
+        },
+        "packageName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Display name of the wash package."
+        },
+        "addons": {
+          "type": "array",
+          "description": "Selected add-on identifiers (max 6 items)."
+        },
+        "locationType": {
+          "type": "string",
+          "enum": ["studio", "mobile"],
+          "description": "Whether service happens at a wash studio or mobile driveway visit."
+        },
+        "locationAddress": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160,
+          "description": "Bay address or customer driveway address."
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Appointment date in YYYY-MM-DD format."
+        },
+        "timeSlot": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20,
+          "description": "Scheduled start time label."
+        },
+        "durationMinutes": {
+          "type": "number",
+          "description": "Estimated service duration in minutes."
+        },
+        "basePrice": {
+          "type": "number",
+          "description": "Base package price in USD."
+        },
+        "sizeSurcharge": {
+          "type": "number",
+          "description": "Vehicle size adjustment in USD."
+        },
+        "addonsTotal": {
+          "type": "number",
+          "description": "Total USD cost of selected add-ons."
+        },
+        "totalPrice": {
+          "type": "number",
+          "description": "Final quoted total in USD."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["wash_card", "card_at_bay"],
+          "description": "Whether paid by digital wash card credit or at check-in."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "in_progress", "completed", "cancelled"],
+          "description": "Current appointment lifecycle status."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional appointment instructions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "vehicleId",
+        "confirmationCode",
+        "carSnapshot",
+        "packageId",
+        "packageName",
+        "addons",
+        "locationType",
+        "locationAddress",
+        "date",
+        "timeSlot",
+        "durationMinutes",
+        "basePrice",
+        "sizeSurcharge",
+        "addonsTotal",
+        "totalPrice",
+        "paymentMethod",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CardTransaction": {
+      "title": "CardTransaction",
+      "description": "Immutable ledger entry for digital wash card top-ups, redemptions, and loyalty rewards.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "txType": {
+          "type": "string",
+          "enum": ["top_up", "redemption", "loyalty_reward"],
+          "description": "Ledger entry category."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Human-readable transaction description."
+        },
+        "creditsDelta": {
+          "type": "number",
+          "description": "Change in wash credits (-10 to +50)."
+        },
+        "amountUsd": {
+          "type": "number",
+          "description": "Associated USD amount (0 to 1000)."
+        },
+        "bookingId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional related booking ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of transaction."
+        }
+      },
+      "required": [
+        "ownerId",
+        "txType",
+        "title",
+        "creditsDelta",
+        "amountUsd",
+        "bookingId",
+        "createdAt"
+      ]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Persistent in-app notification for appointment confirmations, status updates, wash card events, and admin alerts.",
+      "type": "object",
+      "properties": {
+        "recipientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the notification recipient."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Short notification headline."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 240,
+          "description": "Detailed message text."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["booking", "status", "card", "system"],
+          "description": "Notification category."
+        },
+        "bookingId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional related booking document ID."
+        },
+        "read": {
+          "type": "boolean",
+          "description": "Whether the recipient has read this notification."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        }
+      },
+      "required": [
+        "recipientId",
+        "title",
+        "body",
+        "category",
+        "bookingId",
+        "read",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and digital wash card balance keyed by Firebase Auth UID."
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "User-owned vehicles storing body type, size, color, plate, and care notes."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "User-owned scheduled car wash appointments."
+    },
+    "/cardTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/CardTransaction" },
+      "description": "Append-only wash card credit transaction history."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User notifications for booking status changes, reminders, and wash card updates."
+    }
+  }
+}
