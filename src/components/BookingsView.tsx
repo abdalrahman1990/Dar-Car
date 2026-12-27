@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { Check, X } from 'lucide-react';
+import { Check, Pencil, Star, X } from 'lucide-react';
 import { ClayIcon } from './ClayIcon.tsx';
+import { WashReviewModal } from './WashReviewModal.tsx';
 import {
   buildUpcomingDates,
   formatDateReadable,
@@ -10,7 +11,7 @@ import {
   getTypeOption,
   TIME_SLOTS,
 } from '../lib/catalog.ts';
-import type { Booking, BookingStatus } from '../types/models.ts';
+import type { Booking, BookingStatus, WashReview, WashReviewInput } from '../types/models.ts';
 
 interface BookingsViewProps {
   user: User | null;
@@ -27,6 +28,9 @@ interface BookingsViewProps {
   ) => Promise<void>;
   onCancel: (bookingId: string) => Promise<void>;
   onComplete: (bookingId: string) => Promise<void>;
+  reviews: WashReview[];
+  onSaveReview: (input: WashReviewInput, isExisting: boolean) => Promise<void>;
+  onDeleteReview: (bookingId: string) => Promise<void>;
 }
 
 type FilterKey = 'upcoming' | 'completed' | 'cancelled';
@@ -53,6 +57,9 @@ export function BookingsView({
   onReschedule,
   onCancel,
   onComplete,
+  reviews,
+  onSaveReview,
+  onDeleteReview,
 }: BookingsViewProps) {
   const [filter, setFilter] = useState<FilterKey>('upcoming');
   const [rescheduleTarget, setRescheduleTarget] = useState<Booking | null>(null);
@@ -62,6 +69,17 @@ export function BookingsView({
   const [nextNotes, setNextNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<Booking | null>(null);
+  const [savingReview, setSavingReview] = useState(false);
+  const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
+
+  const reviewsByBookingId = useMemo(() => {
+    const map = new Map<string, WashReview>();
+    for (const r of reviews) {
+      map.set(r.bookingId, r);
+    }
+    return map;
+  }, [reviews]);
 
   const upcomingDates = useMemo(() => buildUpcomingDates(10), []);
 
@@ -247,7 +265,11 @@ export function BookingsView({
                     )}
                     <button
                       type="button"
-                      onClick={() => onComplete(b.id)}
+                      onClick={async () => {
+                        await onComplete(b.id);
+                        setFilter('completed');
+                        setReviewTarget({ ...b, status: 'completed' });
+                      }}
                       className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-[#DFF0F5] text-xs font-medium text-[#0D5C75] hover:bg-[#CDE5ED] cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" />
@@ -264,6 +286,96 @@ export function BookingsView({
                     )}
                   </div>
                 )}
+
+                {b.status === 'completed' && (() => {
+                  const review = reviewsByBookingId.get(b.id);
+                  if (!review) {
+                    return (
+                      <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-[#DCE6F0]">
+                        <span className="text-xs text-[#4B6175]">
+                          كيف كانت تجربتك؟ شاركنا تقييمك وصور سيارتك بعد الغسيل.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setReviewTarget(b)}
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl clay-btn-primary text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
+                          <span>تقييم الغسيل</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="pt-3 border-t border-[#DCE6F0] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <div className="inline-flex items-center gap-0.5" aria-label={`${review.rating} من 5 نجوم`}>
+                            {[1, 2, 3, 4, 5].map((star) => (
+                              <Star
+                                key={star}
+                                className={`w-4 h-4 ${
+                                  star <= review.rating
+                                    ? 'text-amber-400 fill-amber-400'
+                                    : 'text-[#C6D5E3] fill-transparent'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                          <span className="text-xs font-semibold text-[#0F2130] tabular-nums">
+                            {review.rating}/5
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setReviewTarget(b)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#0D5C75] hover:underline cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>تعديل التقييم</span>
+                        </button>
+                      </div>
+
+                      {review.highlights && review.highlights.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {review.highlights.map((tag) => (
+                            <span
+                              key={tag}
+                              className="px-2.5 py-1 rounded-lg bg-[#DFF0F5] text-[#0D5C75] text-[11px] font-medium"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {review.comment && (
+                        <p className="text-xs text-[#334A5E] leading-relaxed">{review.comment}</p>
+                      )}
+
+                      {review.photos && review.photos.length > 0 && (
+                        <div className="flex items-center gap-2 pt-0.5">
+                          {review.photos.map((photo, idx) => (
+                            <button
+                              key={`${review.id}-photo-${idx}`}
+                              type="button"
+                              onClick={() => setLightboxPhoto(photo)}
+                              className="w-16 h-16 rounded-xl overflow-hidden border border-white/80 clay-card-sm shrink-0 cursor-pointer hover:scale-105 transition-transform"
+                              aria-label={`عرض صورة التقييم ${idx + 1}`}
+                            >
+                              <img
+                                src={photo}
+                                alt={`صورة الغسيل ${idx + 1}`}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {confirmingCancel && (
                   <div className="p-3.5 rounded-xl bg-[#FEF2F2] flex items-center justify-between gap-3">
@@ -394,6 +506,49 @@ export function BookingsView({
                 {saving ? 'جاري الحفظ...' : 'حفظ الموعد الجديد'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      <WashReviewModal
+        open={Boolean(reviewTarget)}
+        booking={reviewTarget}
+        existingReview={reviewTarget ? reviewsByBookingId.get(reviewTarget.id) ?? null : null}
+        saving={savingReview}
+        onClose={() => setReviewTarget(null)}
+        onSubmit={async (input, isExisting) => {
+          setSavingReview(true);
+          try {
+            await onSaveReview(input, isExisting);
+          } finally {
+            setSavingReview(false);
+          }
+        }}
+        onDelete={async (bookingId) => {
+          await onDeleteReview(bookingId);
+        }}
+      />
+
+      {lightboxPhoto && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setLightboxPhoto(null)}
+        >
+          <div className="relative max-w-2xl w-full" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              aria-label="إغلاق الصورة"
+              onClick={() => setLightboxPhoto(null)}
+              className="absolute -top-12 end-0 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={lightboxPhoto}
+              alt="صورة تقييم العميل"
+              referrerPolicy="no-referrer"
+              className="w-full max-h-[80vh] object-contain rounded-2xl bg-[#0B1520]"
+            />
           </div>
         </div>
       )}

@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Star,
   Trash2,
   UserPlus,
   Users,
@@ -35,6 +36,7 @@ import type {
   NotificationCategory,
   UserProfile,
   Vehicle,
+  WashReview,
 } from '../types/models.ts';
 
 type AdminSection = 'overview' | 'bookings' | 'customers' | 'alerts';
@@ -44,6 +46,7 @@ interface AdminViewProps {
   bookings: Booking[];
   vehicles: Vehicle[];
   customers: UserProfile[];
+  reviews?: WashReview[];
   loading: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -120,6 +123,7 @@ export function AdminView({
   bookings,
   vehicles,
   customers,
+  reviews = [],
   loading,
   onSignIn,
   onSignOut,
@@ -140,6 +144,7 @@ export function AdminView({
   const [refreshing, setRefreshing] = useState(false);
   const [seedingDemo, setSeedingDemo] = useState(false);
   const [clearingDemo, setClearingDemo] = useState(false);
+  const [adminLightboxPhoto, setAdminLightboxPhoto] = useState<string | null>(null);
 
   const [recipientId, setRecipientId] = useState('');
   const [alertTitle, setAlertTitle] = useState('');
@@ -767,6 +772,121 @@ export function AdminView({
                   </div>
                 )}
               </div>
+
+              <div className="clay-card rounded-2xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#DCE6F0] flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-[#0F2130]">تقييمات العملاء بعد الغسيل</h2>
+                    <p className="text-xs text-[#4B6175] mt-0.5">
+                      {reviews.length > 0
+                        ? `متوسط التقييم ${(
+                            reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length
+                          ).toFixed(1)} من 5 عبر ${reviews.length} تقييم`
+                        : 'ستظهر هنا تقييمات النجوم والصور المرفقة من العملاء.'}
+                    </p>
+                  </div>
+                  {reviews.length > 0 && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-800 text-xs font-bold tabular-nums">
+                      <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                      <span>
+                        {(reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length).toFixed(1)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {reviews.length === 0 ? (
+                  <p className="px-5 py-8 text-sm text-[#4B6175] text-center">
+                    لا توجد تقييمات مرسلة حتى الآن.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#DCE6F0]">
+                    {reviews.slice(0, 8).map((rev) => (
+                      <div key={rev.id} className="px-5 py-4 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-[#0F2130] truncate">
+                              {rev.packageName}{' '}
+                              <span className="text-xs font-normal text-[#4B6175]">· {rev.carLabel}</span>
+                            </p>
+                          </div>
+                          <div className="inline-flex items-center gap-0.5 shrink-0">
+                            {[1, 2, 3, 4, 5].map((star) => (
+                              <Star
+                                key={star}
+                                className={`w-3.5 h-3.5 ${
+                                  star <= rev.rating
+                                    ? 'text-amber-400 fill-amber-400'
+                                    : 'text-[#CBD5E1] fill-transparent'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                        {rev.highlights && rev.highlights.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {rev.highlights.map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-2 py-0.5 rounded-md bg-[#DFF0F5] text-[#0D5C75] text-[11px] font-medium"
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {rev.comment && (
+                          <p className="text-xs text-[#334A5E] leading-relaxed">{rev.comment}</p>
+                        )}
+                        {rev.photos && rev.photos.length > 0 && (
+                          <div className="flex items-center gap-2 pt-1">
+                            {rev.photos.map((photo, idx) => (
+                              <button
+                                key={`${rev.id}-adm-${idx}`}
+                                type="button"
+                                onClick={() => setAdminLightboxPhoto(photo)}
+                                className="w-14 h-14 rounded-xl overflow-hidden border border-[#DCE6F0] cursor-pointer hover:scale-105 transition-transform"
+                                aria-label={`معاينة صورة تقييم ${idx + 1}`}
+                              >
+                                <img
+                                  src={photo}
+                                  alt={`صورة تقييم العميل ${idx + 1}`}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {adminLightboxPhoto && (
+                <div
+                  className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+                  onClick={() => setAdminLightboxPhoto(null)}
+                >
+                  <div className="relative max-w-2xl w-full" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      aria-label="إغلاق الصورة"
+                      onClick={() => setAdminLightboxPhoto(null)}
+                      className="absolute -top-12 end-0 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                    <img
+                      src={adminLightboxPhoto}
+                      alt="معاينة صورة التقييم"
+                      referrerPolicy="no-referrer"
+                      className="w-full max-h-[80vh] object-contain rounded-2xl bg-[#0B1520]"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           ) : section === 'bookings' ? (
             <div className="space-y-4">

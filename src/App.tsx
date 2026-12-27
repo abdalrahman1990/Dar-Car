@@ -35,19 +35,23 @@ import {
   createBooking,
   createNotification,
   deleteNotification,
+  deleteWashReview,
   ensureUserProfile,
   fetchAllBookingsAdmin,
+  fetchAllReviewsAdmin,
   fetchAllUsersAdmin,
   fetchAllVehiclesAdmin,
   fetchBookings,
   fetchCardTransactions,
   fetchNotifications,
+  fetchReviews,
   fetchVehicles,
   markAllNotificationsRead,
   markNotificationRead,
   removeVehicle,
   rescheduleBooking,
   saveVehicle,
+  saveWashReview,
   setDefaultVehicle,
   topUpWashCard,
 } from './services/washService.ts';
@@ -64,6 +68,8 @@ import type {
   UserProfile,
   Vehicle,
   VehicleFormInput,
+  WashReview,
+  WashReviewInput,
 } from './types/models.ts';
 
 function isAdminRoute(): boolean {
@@ -85,11 +91,13 @@ function LusterApp() {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [transactions, setTransactions] = useState<CardTransaction[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [reviews, setReviews] = useState<WashReview[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
 
   const [adminBookings, setAdminBookings] = useState<Booking[]>([]);
   const [adminVehicles, setAdminVehicles] = useState<Vehicle[]>([]);
   const [adminCustomers, setAdminCustomers] = useState<UserProfile[]>([]);
+  const [adminReviews, setAdminReviews] = useState<WashReview[]>([]);
   const [adminLoading, setAdminLoading] = useState(false);
 
   const [bannerError, setBannerError] = useState('');
@@ -113,18 +121,20 @@ function LusterApp() {
     setDataLoading(true);
     setBannerError('');
     try {
-      const [prof, vehs, bkgs, txs, notifs] = await Promise.all([
+      const [prof, vehs, bkgs, txs, notifs, revs] = await Promise.all([
         ensureUserProfile(activeUser),
         fetchVehicles(activeUser.uid),
         fetchBookings(activeUser.uid),
         fetchCardTransactions(activeUser.uid),
         fetchNotifications(activeUser.uid),
+        fetchReviews(activeUser.uid),
       ]);
       setProfile(prof);
       setVehicles(vehs);
       setBookings(bkgs);
       setTransactions(txs);
       setNotifications(notifs);
+      setReviews(revs);
     } catch (error) {
       console.error('Failed loading account data:', error);
       setBannerError('تعذر تحميل سياراتك ومواعيدك المحفوظة حالياً.');
@@ -137,14 +147,16 @@ function LusterApp() {
     if (!auth.currentUser || !isAuthorizedAdminEmail(auth.currentUser.email)) return;
     setAdminLoading(true);
     try {
-      const [allBkgs, allVehs, allUsers] = await Promise.all([
+      const [allBkgs, allVehs, allUsers, allRevs] = await Promise.all([
         fetchAllBookingsAdmin(),
         fetchAllVehiclesAdmin(),
         fetchAllUsersAdmin(),
+        fetchAllReviewsAdmin(),
       ]);
       setAdminBookings(allBkgs);
       setAdminVehicles(allVehs);
       setAdminCustomers(allUsers);
+      setAdminReviews(allRevs);
     } catch (error) {
       console.error('Failed loading admin data:', error);
       setBannerError('تعذر تحميل بيانات لوحة الإدارة حالياً.');
@@ -165,9 +177,11 @@ function LusterApp() {
         setBookings([]);
         setTransactions([]);
         setNotifications([]);
+        setReviews([]);
         setAdminBookings([]);
         setAdminVehicles([]);
         setAdminCustomers([]);
+        setAdminReviews([]);
       }
     });
     return unsubscribe;
@@ -326,6 +340,22 @@ function LusterApp() {
     showToast('تم تحديد الغسيل كمكتمل');
   };
 
+  const handleSaveReview = async (input: WashReviewInput, isExisting: boolean) => {
+    if (!user) return;
+    const saved = await saveWashReview(user.uid, input, isExisting);
+    setReviews((prev) => {
+      const rest = prev.filter((r) => r.bookingId !== saved.bookingId);
+      return [saved, ...rest];
+    });
+    showToast(isExisting ? 'تم تحديث تقييمك بنجاح' : 'شكراً لك! تم إرسال تقييمك');
+  };
+
+  const handleDeleteReview = async (bookingId: string) => {
+    await deleteWashReview(bookingId);
+    setReviews((prev) => prev.filter((r) => r.bookingId !== bookingId));
+    showToast('تم حذف التقييم');
+  };
+
   const handleTopUp = async (pack: CreditPack) => {
     if (!user || !profile) return;
     await topUpWashCard(user.uid, profile, pack);
@@ -477,6 +507,7 @@ function LusterApp() {
           bookings={adminBookings}
           vehicles={adminVehicles}
           customers={adminCustomers}
+          reviews={adminReviews}
           loading={adminLoading}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
@@ -585,6 +616,9 @@ function LusterApp() {
             onReschedule={handleReschedule}
             onCancel={handleCancelBooking}
             onComplete={handleCompleteBooking}
+            reviews={reviews}
+            onSaveReview={handleSaveReview}
+            onDeleteReview={handleDeleteReview}
           />
         ) : (
           <WashCardView

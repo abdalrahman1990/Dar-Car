@@ -126,3 +126,28 @@ export interface VehicleFormInput {
   notes: string;
   isDefault: boolean;
 }
+
+export interface WashReview {
+  id: string;
+  bookingId: string;
+  ownerId: string;
+  packageName: string;
+  carLabel: string;
+  rating: number;
+  highlights: string[];
+  comment: string;
+  photos: string[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface WashReviewInput {
+  bookingId: string;
+  packageName: string;
+  carLabel: string;
+  rating: number;
+  highlights: string[];
+  comment: string;
+  photos: string[];
+}
+

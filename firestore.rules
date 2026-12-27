@@ -283,6 +283,70 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPhotoItem(val) {
+      return val is string
+        && val.size() >= 20
+        && val.size() <= 120000
+        && val.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$');
+    }
+
+    function isValidReviewPhotos(photos) {
+      return photos is list
+        && photos.size() <= 3
+        && (photos.size() < 1 || isValidPhotoItem(photos[0]))
+        && (photos.size() < 2 || isValidPhotoItem(photos[1]))
+        && (photos.size() < 3 || isValidPhotoItem(photos[2]));
+    }
+
+    function isValidReviewHighlights(items) {
+      return items is list
+        && items.size() <= 5
+        && (items.size() < 1 || isValidString(items[0], 1, 40))
+        && (items.size() < 2 || isValidString(items[1], 1, 40))
+        && (items.size() < 3 || isValidString(items[2], 1, 40))
+        && (items.size() < 4 || isValidString(items[3], 1, 40))
+        && (items.size() < 5 || isValidString(items[4], 1, 40));
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll([
+          'bookingId',
+          'ownerId',
+          'packageName',
+          'carLabel',
+          'rating',
+          'highlights',
+          'comment',
+          'photos',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'bookingId',
+          'ownerId',
+          'packageName',
+          'carLabel',
+          'rating',
+          'highlights',
+          'comment',
+          'photos',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.bookingId)
+        && isValidId(data.ownerId)
+        && isValidString(data.packageName, 2, 60)
+        && isValidString(data.carLabel, 2, 100)
+        && data.rating is int
+        && data.rating >= 1
+        && data.rating <= 5
+        && isValidReviewHighlights(data.highlights)
+        && isValidString(data.comment, 0, 500)
+        && isValidReviewPhotos(data.photos)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // /users/{userId} — private PII + wash card balance
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -491,6 +555,47 @@ service cloud.firestore {
       allow delete: if isVerified()
         && isValidId(notificationId)
         && (existing().recipientId == request.auth.uid || isAdmin());
+    }
+
+    // /reviews/{bookingId} — post-wash ratings, comments, and photo attachments
+    match /reviews/{bookingId} {
+      allow get: if isSignedIn()
+        && isValidId(bookingId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(bookingId)
+        && isValidReview(incoming())
+        && incoming().bookingId == bookingId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/bookings/$(bookingId))
+        && get(/databases/$(database)/documents/bookings/$(bookingId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/bookings/$(bookingId)).data.status == 'completed';
+
+      allow update: if isVerified()
+        && isValidId(bookingId)
+        && isValidReview(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().bookingId == existing().bookingId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'rating',
+          'highlights',
+          'comment',
+          'photos',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerified()
+        && isValidId(bookingId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
     }
   }
 }

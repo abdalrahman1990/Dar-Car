@@ -33,6 +33,8 @@ import type {
   UserProfile,
   Vehicle,
   VehicleFormInput,
+  WashReview,
+  WashReviewInput,
 } from '../types/models.ts';
 
 function generateId(prefix: string): string {
@@ -634,6 +636,94 @@ export async function topUpWashCard(uid: string, profile: UserProfile, pack: Cre
   }
 }
 
+// --- Post-Wash Reviews ---
+
+export async function fetchReviews(uid: string): Promise<WashReview[]> {
+  try {
+    const q = query(
+      collection(db, 'reviews'),
+      where('ownerId', '==', uid),
+      limit(50),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<WashReview, 'id'>) }))
+      .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'reviews');
+  }
+}
+
+export async function saveWashReview(
+  uid: string,
+  input: WashReviewInput,
+  isExisting: boolean,
+): Promise<WashReview> {
+  const bookingId = input.bookingId.trim();
+  if (!BLUEPRINT_LIMITS.idPattern.test(bookingId)) {
+    throw new Error('معرّف الحجز غير صالح.');
+  }
+  const rating = Math.round(Number(input.rating));
+  if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+    throw new Error('يرجى اختيار تقييم من 1 إلى 5 نجوم.');
+  }
+  const cleanHighlights = input.highlights
+    .map((h) => h.trim().slice(0, BLUEPRINT_LIMITS.reviewHighlightMaxLen))
+    .filter((h) => h.length >= 1)
+    .slice(0, BLUEPRINT_LIMITS.reviewMaxHighlights);
+
+  const cleanComment = input.comment.trim().slice(0, BLUEPRINT_LIMITS.reviewCommentMax);
+  const photoRegex = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+  const cleanPhotos = input.photos
+    .filter((p) => typeof p === 'string' && p.length >= 20 && p.length <= BLUEPRINT_LIMITS.reviewPhotoMaxLen && photoRegex.test(p))
+    .slice(0, BLUEPRINT_LIMITS.reviewMaxPhotos);
+
+  const packageName = input.packageName.trim().slice(0, 60) || 'غسيل سيارة';
+  const carLabel = input.carLabel.trim().slice(0, BLUEPRINT_LIMITS.reviewCarLabelMax) || 'سيارة';
+
+  const ref = doc(db, 'reviews', bookingId);
+  try {
+    if (isExisting) {
+      await updateDoc(ref, {
+        rating,
+        highlights: cleanHighlights,
+        comment: cleanComment,
+        photos: cleanPhotos,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        bookingId,
+        ownerId: uid,
+        packageName: packageName.length >= 2 ? packageName : 'غسيل سيارة',
+        carLabel: carLabel.length >= 2 ? carLabel : 'سيارة',
+        rating,
+        highlights: cleanHighlights,
+        comment: cleanComment,
+        photos: cleanPhotos,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const savedSnap = await getDoc(ref);
+    return { id: savedSnap.id, ...(savedSnap.data() as Omit<WashReview, 'id'>) };
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      isExisting ? OperationType.UPDATE : OperationType.CREATE,
+      `reviews/${bookingId}`,
+    );
+  }
+}
+
+export async function deleteWashReview(bookingId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'reviews', bookingId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `reviews/${bookingId}`);
+  }
+}
+
 // --- Admin Operations ---
 
 export async function fetchAllBookingsAdmin(): Promise<Booking[]> {
@@ -669,6 +759,18 @@ export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
       .sort((a, b) => (b.totalWashes ?? 0) - (a.totalWashes ?? 0));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+export async function fetchAllReviewsAdmin(): Promise<WashReview[]> {
+  try {
+    const q = query(collection(db, 'reviews'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<WashReview, 'id'>) }))
+      .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'reviews');
   }
 }
 

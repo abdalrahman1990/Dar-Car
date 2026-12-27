@@ -197,7 +197,21 @@ export const BLUEPRINT_LIMITS = {
   notifTitleMax: 80,
   notifBodyMax: 240,
   maxAddons: 6,
+  reviewCommentMax: 500,
+  reviewMaxPhotos: 3,
+  reviewPhotoMaxLen: 120000,
+  reviewMaxHighlights: 5,
+  reviewHighlightMaxLen: 40,
+  reviewCarLabelMax: 100,
 };
+
+export const REVIEW_HIGHLIGHTS: string[] = [
+  'لمعان ممتاز',
+  'تنظيف داخلي متقن',
+  'دقة في الموعد',
+  'تعامل راقٍ',
+  'اهتمام بالتفاصيل',
+];
 
 export function getSizeOption(size: VehicleSize): VehicleSizeOption {
   return VEHICLE_SIZES.find((item) => item.id === size) ?? VEHICLE_SIZES[1];
