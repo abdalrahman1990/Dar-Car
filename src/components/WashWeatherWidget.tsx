@@ -376,7 +376,11 @@ export function WashWeatherWidget({
 
       <p className="text-[11px] text-[#647A8F] flex flex-wrap items-center justify-between gap-2">
         <span>اضغط على أي يوم في التوقعات لاختياره كموعد للحجز.</span>
-        <span>بيانات الطقس عبر Google Maps Platform</span>
+        <span>
+          {report?.provider === 'open_meteo'
+            ? 'بيانات الطقس المباشرة عبر Open-Meteo'
+            : 'بيانات الطقس عبر Google Maps Platform'}
+        </span>
       </p>
     </section>
   );

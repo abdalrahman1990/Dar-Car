@@ -57,6 +57,7 @@ export interface WashWeatherReport {
   bestUpcomingDate?: string;
   bestUpcomingLabel?: string;
   forecastDays: ForecastDaySummary[];
+  provider: 'google' | 'open_meteo';
 }
 
 interface RawWeatherApiError {
@@ -300,18 +301,146 @@ async function fetchWeatherJson<T extends RawWeatherApiError>(url: string): Prom
   return data;
 }
 
-export async function fetchWashWeather(args: {
+interface RawOpenMeteoResponse {
+  timezone?: string;
+  current?: {
+    time?: string;
+    temperature_2m?: number;
+    apparent_temperature?: number;
+    relative_humidity_2m?: number;
+    is_day?: number;
+    precipitation?: number;
+    weather_code?: number;
+    wind_speed_10m?: number;
+  };
+  daily?: {
+    time?: string[];
+    weather_code?: number[];
+    temperature_2m_max?: number[];
+    temperature_2m_min?: number[];
+    precipitation_probability_max?: number[];
+  };
+}
+
+function mapWmoCode(code: number | undefined): { type: string; text: string } {
+  const c = code ?? 0;
+  if (c === 0) return { type: 'CLEAR', text: 'صافي' };
+  if (c === 1) return { type: 'CLEAR', text: 'غائم بخفة' };
+  if (c === 2) return { type: 'PARTLY_CLOUDY', text: 'غائم جزئياً' };
+  if (c === 3) return { type: 'CLOUDY', text: 'غائم' };
+  if (c === 45 || c === 48) return { type: 'FOG', text: 'ضبابي' };
+  if (c >= 51 && c <= 57) return { type: 'DRIZZLE', text: 'رذاذ خفيف' };
+  if (c >= 61 && c <= 67) return { type: 'RAIN', text: 'ممطر' };
+  if (c >= 71 && c <= 77) return { type: 'SNOW', text: 'ثلوج' };
+  if (c >= 80 && c <= 82) return { type: 'SHOWERS', text: 'زخات مطر' };
+  if (c === 85 || c === 86) return { type: 'SNOW', text: 'زخات ثلوج' };
+  if (c >= 95 && c <= 99) return { type: 'THUNDERSTORM', text: 'عاصفة رعدية' };
+  return { type: 'CLEAR', text: 'صافي' };
+}
+
+async function fetchOpenMeteoWeather(args: {
   latitude: number;
   longitude: number;
   locationLabel: string;
   isLiveGps: boolean;
   units: WeatherUnits;
 }): Promise<WashWeatherReport> {
-  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
-  if (!apiKey) {
-    throw new Error('يتطلب الطقس المباشر إعداد مفتاح Google Maps API.');
-  }
+  const url = new URL('https://api.open-meteo.com/v1/forecast');
+  url.searchParams.set('latitude', String(args.latitude));
+  url.searchParams.set('longitude', String(args.longitude));
+  url.searchParams.set(
+    'current',
+    'temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m',
+  );
+  url.searchParams.set(
+    'daily',
+    'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+  );
+  url.searchParams.set('forecast_days', '3');
+  url.searchParams.set('timezone', 'auto');
+  url.searchParams.set('temperature_unit', args.units === 'IMPERIAL' ? 'fahrenheit' : 'celsius');
+  url.searchParams.set('wind_speed_unit', args.units === 'IMPERIAL' ? 'mph' : 'kmh');
 
+  const response = await fetch(url.toString(), { method: 'GET' });
+  if (!response.ok) {
+    throw new Error(`تعذر تحميل بيانات الطقس المباشرة (${response.status}).`);
+  }
+  const data = (await response.json()) as RawOpenMeteoResponse;
+  const current = data.current;
+  const daily = data.daily;
+
+  const times = daily?.time ?? [];
+  const forecastDays: ForecastDaySummary[] = times.slice(0, 3).map((isoDate, idx) => {
+    const mapped = mapWmoCode(daily?.weather_code?.[idx]);
+    const rainChance = Math.min(100, Math.max(0, Math.round(daily?.precipitation_probability_max?.[idx] ?? 0)));
+    const stormChance = mapped.type === 'THUNDERSTORM' ? 60 : 0;
+    return {
+      isoDate,
+      label: formatDayLabel(isoDate, idx),
+      conditionText: mapped.text,
+      conditionType: mapped.type,
+      iconUri: '',
+      highTemp: Math.round(daily?.temperature_2m_max?.[idx] ?? 0),
+      lowTemp: Math.round(daily?.temperature_2m_min?.[idx] ?? 0),
+      rainChance,
+      verdict: buildDayVerdict(rainChance, mapped.type, stormChance),
+    };
+  });
+
+  const currentMapped = mapWmoCode(current?.weather_code);
+  const rainChanceToday = forecastDays[0]?.rainChance ?? 0;
+  const isPrecipitating = (current?.precipitation ?? 0) > 0.1;
+  const currentRainChance = isPrecipitating ? Math.max(60, rainChanceToday) : Math.round(rainChanceToday * 0.6);
+  const tomorrowRainChance = forecastDays[1]?.rainChance ?? 0;
+  const thunderstormChance = currentMapped.type === 'THUNDERSTORM' ? 60 : 0;
+  const windSpeed = Math.round(current?.wind_speed_10m ?? 0);
+
+  const rec = buildRecommendation({
+    conditionType: currentMapped.type,
+    currentRainChance,
+    rainChanceToday,
+    tomorrowRainChance,
+    thunderstormChance,
+    windSpeed,
+    units: args.units,
+    forecastDays,
+  });
+
+  return {
+    locationLabel: args.locationLabel,
+    isLiveGps: args.isLiveGps,
+    units: args.units,
+    observedAt: current?.time ?? new Date().toISOString(),
+    timeZoneId: data.timezone ?? '',
+    isDaytime: (current?.is_day ?? 1) === 1,
+    conditionText: currentMapped.text,
+    conditionType: currentMapped.type,
+    iconUri: '',
+    temperature: Math.round(current?.temperature_2m ?? 0),
+    feelsLike: Math.round(current?.apparent_temperature ?? current?.temperature_2m ?? 0),
+    humidity: Math.round(current?.relative_humidity_2m ?? 0),
+    windSpeed,
+    windUnitLabel: args.units === 'IMPERIAL' ? 'ميل/س' : 'كم/س',
+    rainChanceToday,
+    currentRainChance,
+    thunderstormChance,
+    uvIndex: 0,
+    forecastDays,
+    provider: 'open_meteo',
+    ...rec,
+  };
+}
+
+async function fetchGoogleWashWeather(
+  apiKey: string,
+  args: {
+    latitude: number;
+    longitude: number;
+    locationLabel: string;
+    isLiveGps: boolean;
+    units: WeatherUnits;
+  },
+): Promise<WashWeatherReport> {
   const currentUrl = new URL('https://weather.googleapis.com/v1/currentConditions:lookup');
   currentUrl.searchParams.set('key', apiKey);
   currentUrl.searchParams.set('location.latitude', String(args.latitude));
@@ -392,6 +521,27 @@ export async function fetchWashWeather(args: {
     thunderstormChance,
     uvIndex: current.uvIndex ?? 0,
     forecastDays,
+    provider: 'google',
     ...rec,
   };
+}
+
+export async function fetchWashWeather(args: {
+  latitude: number;
+  longitude: number;
+  locationLabel: string;
+  isLiveGps: boolean;
+  units: WeatherUnits;
+}): Promise<WashWeatherReport> {
+  const apiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim();
+
+  if (apiKey) {
+    try {
+      return await fetchGoogleWashWeather(apiKey, args);
+    } catch (error) {
+      console.warn('Google Maps Weather API unavailable on this client, switching to Open-Meteo live weather:', error);
+    }
+  }
+
+  return await fetchOpenMeteoWeather(args);
 }

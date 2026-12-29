@@ -22,7 +22,7 @@ jobs:
           node-version: 22
 
       - name: Set up Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
@@ -49,6 +49,27 @@ jobs:
         run: |
           python3 -m pip install --quiet pillow
           python3 scripts/generate-android-icons.py
+
+      - name: Ensure Android network and location permissions
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+          perms = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_COARSE_LOCATION",
+              "android.permission.ACCESS_FINE_LOCATION",
+          ]
+          missing = [p for p in perms if f'android:name="{p}"' not in text]
+          if missing:
+              block = "\n".join(f'    <uses-permission android:name="{p}" />' for p in missing) + "\n"
+              text = text.replace("</manifest>", block + "</manifest>")
+              manifest.write_text(text, encoding="utf-8")
+              print("Added permissions:", missing)
+          else:
+              print("All permissions already present.")
+          PY
 
       - name: Build debug APK with Gradle
         run: |
