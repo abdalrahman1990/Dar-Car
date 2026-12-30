@@ -108,7 +108,9 @@ export function normalizeVehiclePayload(input: VehicleFormInput) {
   };
 }
 
-export async function ensureUserProfile(user: AppUser): Promise<UserProfile> {
+const inFlightProfiles = new Map<string, Promise<UserProfile>>();
+
+async function ensureUserProfileInternal(user: AppUser): Promise<UserProfile> {
   const userRef = doc(db, 'users', user.uid);
   const path = `users/${user.uid}`;
   const pendingPhone = consumePendingPhone(user.uid);
@@ -172,8 +174,29 @@ export async function ensureUserProfile(user: AppUser): Promise<UserProfile> {
     const createdSnap = await getDoc(userRef);
     return (createdSnap.data() ?? payload) as UserProfile;
   } catch (error) {
+    // Handle rare cross-tab race where the profile was created milliseconds earlier
+    try {
+      const retrySnap = await getDoc(userRef);
+      if (retrySnap.exists()) {
+        return retrySnap.data() as UserProfile;
+      }
+    } catch {
+      // Fall through to report original error
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+}
+
+export function ensureUserProfile(user: AppUser): Promise<UserProfile> {
+  const existing = inFlightProfiles.get(user.uid);
+  if (existing) {
+    return existing;
+  }
+  const promise = ensureUserProfileInternal(user).finally(() => {
+    inFlightProfiles.delete(user.uid);
+  });
+  inFlightProfiles.set(user.uid, promise);
+  return promise;
 }
 
 export async function fetchVehicles(uid: string): Promise<Vehicle[]> {
