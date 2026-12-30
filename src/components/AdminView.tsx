@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  ShieldCheck,
   Star,
   Trash2,
   UserPlus,
@@ -25,28 +26,38 @@ import {
   formatUsd,
   getSizeOption,
   getTypeOption,
-  isAuthorizedAdminEmail,
   WASH_PACKAGES,
 } from '../lib/catalog.ts';
+import {
+  canAccessAdminPortal,
+  hasAdminPermission,
+  ROLE_DEFINITIONS,
+  resolveEffectiveRole,
+} from '../lib/rbac.ts';
 import { formatSyrianPhone } from '../lib/syriaPhone.ts';
+import { AdminRolesPanel } from './AdminRolesPanel.tsx';
 import { AdminSchedulePanel } from './AdminSchedulePanel.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
 import { ClayIcon } from './ClayIcon.tsx';
 import type {
+  AdminPermission,
   AppUser,
   AvailabilitySettings,
   Booking,
   BookingStatus,
   NotificationCategory,
+  StaffAccessRecord,
   UserProfile,
+  UserRole,
   Vehicle,
   WashReview,
 } from '../types/models.ts';
 
-type AdminSection = 'overview' | 'bookings' | 'customers' | 'schedule' | 'alerts';
+type AdminSection = 'overview' | 'bookings' | 'customers' | 'roles' | 'schedule' | 'alerts';
 
 interface AdminViewProps {
   user: AppUser | null;
+  staffAccess?: StaffAccessRecord | null;
   bookings: Booking[];
   vehicles: Vehicle[];
   customers: UserProfile[];
@@ -69,6 +80,8 @@ interface AdminViewProps {
     phone?: string;
     washCredits: number;
     tier: UserProfile['tier'];
+    role?: UserRole;
+    permissions?: AdminPermission[];
   }) => Promise<UserProfile>;
   onUpdateUser: (
     uid: string,
@@ -78,6 +91,12 @@ interface AdminViewProps {
       washCredits: number;
       tier: UserProfile['tier'];
     },
+  ) => Promise<void>;
+  onUpdateUserRole: (
+    uid: string,
+    email: string,
+    role: UserRole,
+    permissions: AdminPermission[],
   ) => Promise<void>;
   onDeleteUser: (uid: string) => Promise<void>;
   onSeedDemoData: () => Promise<void>;
@@ -128,6 +147,7 @@ function statusStyle(status: BookingStatus): { label: string; textClass: string;
 
 export function AdminView({
   user,
+  staffAccess = null,
   bookings,
   vehicles,
   customers,
@@ -141,6 +161,7 @@ export function AdminView({
   onSendNotification,
   onCreateUser,
   onUpdateUser,
+  onUpdateUserRole,
   onDeleteUser,
   onSeedDemoData,
   onClearDemoData,
@@ -182,7 +203,14 @@ export function AdminView({
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
 
-  const isAdmin = isAuthorizedAdminEmail(user?.email);
+  const isAdmin = canAccessAdminPortal(user?.email, staffAccess);
+  const canManageRoles = hasAdminPermission(user?.email, staffAccess, 'manage_roles');
+  const canViewOverview = hasAdminPermission(user?.email, staffAccess, 'view_overview');
+  const canManageBookings = hasAdminPermission(user?.email, staffAccess, 'manage_bookings');
+  const canManageCustomers = hasAdminPermission(user?.email, staffAccess, 'manage_customers');
+  const canManageSchedule = hasAdminPermission(user?.email, staffAccess, 'manage_schedule');
+  const canSendAlerts = hasAdminPermission(user?.email, staffAccess, 'send_alerts');
+  const currentRole = resolveEffectiveRole(user ? { email: user.email } : null, staffAccess);
 
   const kpis = useMemo(() => {
     const active = bookings.filter((b) => b.status === 'confirmed' || b.status === 'in_progress');
@@ -479,12 +507,17 @@ export function AdminView({
   }
 
   const navItems: { id: AdminSection; label: string; Icon: typeof LayoutDashboard }[] = [
-    { id: 'overview', label: 'نظرة عامة', Icon: LayoutDashboard },
-    { id: 'bookings', label: 'الحجوزات', Icon: CalendarDays },
-    { id: 'customers', label: 'العملاء والسيارات', Icon: Users },
-    { id: 'schedule', label: 'الأوقات المتاحة', Icon: Clock },
-    { id: 'alerts', label: 'إرسال إشعار', Icon: Bell },
+    ...(canViewOverview ? [{ id: 'overview' as const, label: 'نظرة عامة', Icon: LayoutDashboard }] : []),
+    ...(canManageBookings ? [{ id: 'bookings' as const, label: 'الحجوزات', Icon: CalendarDays }] : []),
+    ...(canManageCustomers ? [{ id: 'customers' as const, label: 'العملاء والسيارات', Icon: Users }] : []),
+    ...(canManageRoles ? [{ id: 'roles' as const, label: 'الأدوار والصلاحيات', Icon: ShieldCheck }] : []),
+    ...(canManageSchedule ? [{ id: 'schedule' as const, label: 'الأوقات المتاحة', Icon: Clock }] : []),
+    ...(canSendAlerts ? [{ id: 'alerts' as const, label: 'إرسال إشعار', Icon: Bell }] : []),
   ];
+
+  const activeSection: AdminSection = navItems.some((item) => item.id === section)
+    ? section
+    : navItems[0]?.id ?? 'overview';
 
   const filterLabels: Record<'all' | BookingStatus, string> = {
     all: 'الكل',
@@ -504,7 +537,7 @@ export function AdminView({
 
         <nav className="mt-4 flex-1 space-y-1">
           {navItems.map((item) => {
-            const active = section === item.id;
+            const active = activeSection === item.id;
             const Icon = item.Icon;
             return (
               <button
@@ -524,7 +557,13 @@ export function AdminView({
           })}
         </nav>
 
-        <div className="pt-4 border-t border-white/10 space-y-1.5">
+        <div className="pt-4 border-t border-white/10 space-y-2">
+          <div className="px-3 py-2 rounded-xl bg-white/8">
+            <p className="text-xs font-semibold text-white truncate">{user.displayName}</p>
+            <p className="text-[11px] text-white/65 mt-0.5">
+              الدور: {ROLE_DEFINITIONS[currentRole].label}
+            </p>
+          </div>
           <button
             type="button"
             onClick={onExitAdmin}
@@ -549,23 +588,25 @@ export function AdminView({
         <header className="sticky top-0 z-20 h-16 px-4 lg:px-8 clay-nav border-b flex items-center justify-between gap-4">
           <div className="min-w-0">
             <p className="text-xs text-[#4B6175] truncate">
-              لوحة <bdi dir="ltr">Dar &amp; Car</bdi> / {navItems.find((i) => i.id === section)?.label}
+              لوحة <bdi dir="ltr">Dar &amp; Car</bdi> / {navItems.find((i) => i.id === activeSection)?.label}
             </p>
             <h1 className="text-lg font-bold tracking-tight text-[#0F2130] truncate">
-              {section === 'overview'
+              {activeSection === 'overview'
                 ? 'نظرة عامة على الاستوديو'
-                : section === 'bookings'
+                : activeSection === 'bookings'
                   ? 'قائمة الحجوزات'
-                  : section === 'customers'
+                  : activeSection === 'customers'
                     ? 'العملاء والسيارات'
-                    : section === 'schedule'
-                      ? 'الأوقات المتاحة يومياً'
-                      : 'إرسال إشعار للعميل'}
+                    : activeSection === 'roles'
+                      ? 'المستخدمون والأدوار والصلاحيات'
+                      : activeSection === 'schedule'
+                        ? 'الأوقات المتاحة يومياً'
+                        : 'إرسال إشعار للعميل'}
             </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {hasDemoData ? (
+            {canManageRoles && (hasDemoData ? (
               <button
                 type="button"
                 onClick={handleClearDemoClick}
@@ -587,7 +628,7 @@ export function AdminView({
                 <Database className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">{seedingDemo ? 'جاري الإضافة...' : 'بيانات تجريبية'}</span>
               </button>
-            )}
+            ))}
             <button
               type="button"
               onClick={handleRefreshClick}
@@ -611,7 +652,7 @@ export function AdminView({
         <main className="flex-1 p-4 lg:p-8 max-w-6xl w-full space-y-6">
           <div className="lg:hidden flex gap-1.5 overflow-x-auto no-scrollbar p-1 clay-inset rounded-xl">
             {navItems.map((item) => {
-              const active = section === item.id;
+              const active = activeSection === item.id;
               return (
                 <button
                   key={item.id}
@@ -679,7 +720,7 @@ export function AdminView({
 
           {loading ? (
             <div className="h-64 rounded-2xl clay-card animate-pulse" />
-          ) : section === 'overview' ? (
+          ) : activeSection === 'overview' ? (
             <div className="space-y-6">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                 <div className="lg:col-span-7 clay-card rounded-2xl p-5 space-y-4">
@@ -943,7 +984,7 @@ export function AdminView({
                 </div>
               )}
             </div>
-          ) : section === 'bookings' ? (
+          ) : activeSection === 'bookings' ? (
             <div className="space-y-4">
               <div className="flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
                 <div className="relative flex-1 max-w-md">
@@ -1099,7 +1140,7 @@ export function AdminView({
                 تغيير حالة أي حجز يرسل تلقائياً إشعاراً فورياً إلى حساب العميل.
               </p>
             </div>
-          ) : section === 'customers' ? (
+          ) : activeSection === 'customers' ? (
             <div className="space-y-6">
               <div className="clay-card rounded-2xl overflow-hidden">
                 <div className="px-5 py-4 border-b border-[#DCE6F0] flex flex-wrap items-center justify-between gap-3">
@@ -1269,7 +1310,16 @@ export function AdminView({
                                     className="w-40 min-h-[34px] px-2.5 rounded-lg border border-[#DCE6F0] bg-white text-xs text-[#0F2130]"
                                   />
                                 ) : (
-                                  c.displayName
+                                <div className="flex items-center gap-2">
+                                  <span>{c.displayName}</span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                      ROLE_DEFINITIONS[resolveEffectiveRole(c)].badgeClass
+                                    }`}
+                                  >
+                                    {ROLE_DEFINITIONS[resolveEffectiveRole(c)].shortLabel}
+                                  </span>
+                                </div>
                                 )}
                               </td>
                               <td dir="ltr" className="px-4 py-3 text-[#4B6175] whitespace-nowrap text-start">
@@ -1388,7 +1438,7 @@ export function AdminView({
                                       >
                                         <Pencil className="w-3.5 h-3.5" />
                                       </button>
-                                      {!isSelf && (
+                                      {!isSelf && canManageRoles && (
                                         <button
                                           type="button"
                                           onClick={() => {
@@ -1465,7 +1515,14 @@ export function AdminView({
                 )}
               </div>
             </div>
-          ) : section === 'schedule' ? (
+          ) : activeSection === 'roles' ? (
+            <AdminRolesPanel
+              currentUser={user}
+              customers={customers}
+              onCreateUser={onCreateUser}
+              onUpdateUserRole={onUpdateUserRole}
+            />
+          ) : activeSection === 'schedule' ? (
             <AdminSchedulePanel
               availability={availability}
               onSave={onSaveAvailability}

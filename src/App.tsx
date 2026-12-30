@@ -19,17 +19,27 @@ import { WashCardView } from './components/WashCardView.tsx';
 import {
   getPackageOption,
   getSizeOption,
-  isAuthorizedAdminEmail,
   WASH_ADDONS,
   type CreditPack,
 } from './lib/catalog.ts';
-import { getCurrentAuthUser, logoutUser, onAuthStateChange } from './lib/localAuth.ts';
+import { canAccessAdminPortal } from './lib/rbac.ts';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import {
+  getCurrentAuthUser,
+  isCurrentAuthEmailVerified,
+  logoutUser,
+  onAuthStateChange,
+  reloadCurrentAuthUser,
+  sendCurrentUserEmailVerification,
+} from './lib/authService.ts';
+import { db, handleFirestoreError, OperationType } from './lib/firebase.ts';
 import { clearDemoData, seedDemoData } from './services/demoSeedService.ts';
 import {
   adminCreateUserProfile,
   adminDeleteUserProfile,
   adminUpdateBookingStatus,
   adminUpdateUserProfile,
+  adminUpdateUserRoleAndPermissions,
   cancelBooking,
   completeBooking,
   createBooking,
@@ -41,7 +51,6 @@ import {
   fetchAllReviewsAdmin,
   fetchAllUsersAdmin,
   fetchAllVehiclesAdmin,
-  fetchAvailabilitySettings,
   fetchBookings,
   fetchCardTransactions,
   fetchNotifications,
@@ -56,9 +65,12 @@ import {
   saveVehicle,
   saveWashReview,
   setDefaultVehicle,
+  subscribeAvailabilitySettings,
+  subscribeOwnStaffAccess,
   topUpWashCard,
 } from './services/washService.ts';
 import type {
+  AdminPermission,
   AppTab,
   AppUser,
   AvailabilitySettings,
@@ -70,7 +82,9 @@ import type {
   NotificationItem,
   PackageId,
   PaymentMethod,
+  StaffAccessRecord,
   UserProfile,
+  UserRole,
   Vehicle,
   VehicleFormInput,
   WashReview,
@@ -104,9 +118,11 @@ function LusterApp() {
   const [adminCustomers, setAdminCustomers] = useState<UserProfile[]>([]);
   const [adminReviews, setAdminReviews] = useState<WashReview[]>([]);
   const [adminLoading, setAdminLoading] = useState(false);
+  const [staffAccess, setStaffAccess] = useState<StaffAccessRecord | null>(null);
   const [availability, setAvailability] = useState<AvailabilitySettings>(() => getDefaultAvailability());
 
   const [bannerError, setBannerError] = useState('');
+  const [verifyingEmail, setVerifyingEmail] = useState(false);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
@@ -152,48 +168,33 @@ function LusterApp() {
 
   const loadAdminData = useCallback(async () => {
     const currentUser = getCurrentAuthUser();
-    if (!currentUser || !isAuthorizedAdminEmail(currentUser.email)) return;
+    if (!currentUser || !canAccessAdminPortal(currentUser.email, staffAccess)) return;
+    if (!isCurrentAuthEmailVerified()) {
+      setBannerError(
+        'لعرض بيانات الإدارة من السحابة، يرجى توثيق بريدك الإلكتروني عبر رابط التفعيل ثم الضغط على «تحققتُ بالفعل».',
+      );
+      return;
+    }
     setAdminLoading(true);
+    setBannerError('');
     try {
-      let [allBkgs, allVehs, allUsers, allRevs] = await Promise.all([
+      const [allBkgs, allVehs, allUsers, allRevs] = await Promise.all([
         fetchAllBookingsAdmin(),
         fetchAllVehiclesAdmin(),
         fetchAllUsersAdmin(),
         fetchAllReviewsAdmin(),
       ]);
-      const demoDismissed = (() => {
-        try {
-          return window.localStorage.getItem('dar_car_demo_dismissed_v1') === 'true';
-        } catch {
-          return false;
-        }
-      })();
-      const hasDemoUsers = allUsers.some((u) => u.uid.startsWith('demo_'));
-      const demoNeedsPhoneBackfill = allUsers.some(
-        (u) => u.uid.startsWith('demo_usr_') && !u.phone,
-      );
-      if (!demoDismissed && (!hasDemoUsers || demoNeedsPhoneBackfill)) {
-        const { addedCount } = await seedDemoData(currentUser.uid);
-        if (addedCount > 0 || demoNeedsPhoneBackfill) {
-          [allBkgs, allVehs, allUsers, allRevs] = await Promise.all([
-            fetchAllBookingsAdmin(),
-            fetchAllVehiclesAdmin(),
-            fetchAllUsersAdmin(),
-            fetchAllReviewsAdmin(),
-          ]);
-        }
-      }
       setAdminBookings(allBkgs);
       setAdminVehicles(allVehs);
       setAdminCustomers(allUsers);
       setAdminReviews(allRevs);
     } catch (error) {
       console.error('Failed loading admin data:', error);
-      setBannerError('تعذر تحميل بيانات لوحة الإدارة حالياً.');
+      setBannerError('تعذر تحميل بيانات لوحة الإدارة. تأكد من صلاحيات حسابك وتوثيق بريدك الإلكتروني.');
     } finally {
       setAdminLoading(false);
     }
-  }, []);
+  }, [staffAccess]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChange((nextUser) => {
@@ -212,13 +213,25 @@ function LusterApp() {
         setAdminVehicles([]);
         setAdminCustomers([]);
         setAdminReviews([]);
+        setStaffAccess(null);
       }
     });
     return unsubscribe;
   }, [loadAccountData]);
 
+  const userUid = user?.uid ?? '';
   useEffect(() => {
-    void fetchAvailabilitySettings().then(setAvailability).catch(() => {});
+    if (!userUid) {
+      setStaffAccess(null);
+      return;
+    }
+    const unsubscribe = subscribeOwnStaffAccess(userUid, setStaffAccess);
+    return unsubscribe;
+  }, [userUid]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeAvailabilitySettings(setAvailability);
+    return unsubscribe;
   }, []);
 
   useEffect(() => {
@@ -237,11 +250,88 @@ function LusterApp() {
     return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
   }, []);
 
+  const adminEmail = user?.email ?? '';
+  const hasPortalAccess = canAccessAdminPortal(adminEmail, staffAccess);
+  const canListenAdmin =
+    adminMode &&
+    authReady &&
+    Boolean(user) &&
+    hasPortalAccess &&
+    isCurrentAuthEmailVerified();
+
   useEffect(() => {
-    if (adminMode && user && isAuthorizedAdminEmail(user.email)) {
+    if (adminMode && authReady && user && hasPortalAccess) {
       void loadAdminData();
     }
-  }, [adminMode, user, loadAdminData]);
+  }, [adminMode, authReady, user, hasPortalAccess, loadAdminData]);
+
+  useEffect(() => {
+    if (!canListenAdmin) return;
+
+    const usersQuery = query(collection(db, 'users'), limit(200));
+    const bookingsQuery = query(collection(db, 'bookings'), limit(150));
+    const vehiclesQuery = query(collection(db, 'vehicles'), limit(150));
+    const reviewsQuery = query(collection(db, 'reviews'), limit(100));
+
+    const unsubUsers = onSnapshot(
+      usersQuery,
+      (snap) => {
+        const sorted = snap.docs
+          .map((d) => d.data() as UserProfile)
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setAdminCustomers(sorted);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'users');
+      },
+    );
+
+    const unsubBookings = onSnapshot(
+      bookingsQuery,
+      (snap) => {
+        const sorted = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<Booking, 'id'>) }))
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setAdminBookings(sorted);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'bookings');
+      },
+    );
+
+    const unsubVehicles = onSnapshot(
+      vehiclesQuery,
+      (snap) => {
+        const sorted = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<Vehicle, 'id'>) }))
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setAdminVehicles(sorted);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'vehicles');
+      },
+    );
+
+    const unsubReviews = onSnapshot(
+      reviewsQuery,
+      (snap) => {
+        const sorted = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<WashReview, 'id'>) }))
+          .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+        setAdminReviews(sorted);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'reviews');
+      },
+    );
+
+    return () => {
+      unsubUsers();
+      unsubBookings();
+      unsubVehicles();
+      unsubReviews();
+    };
+  }, [canListenAdmin]);
 
   const openAdminConsole = () => {
     window.location.hash = '#/admin';
@@ -432,9 +522,11 @@ function LusterApp() {
     phone?: string;
     washCredits: number;
     tier: UserProfile['tier'];
+    role?: UserRole;
+    permissions?: AdminPermission[];
   }) => {
     const created = await adminCreateUserProfile(input);
-    setAdminCustomers((prev) => [created, ...prev]);
+    setAdminCustomers((prev) => [created, ...prev.filter((c) => c.uid !== created.uid)]);
     showToast('تمت إضافة المستخدم بنجاح');
     return created;
   };
@@ -453,6 +545,16 @@ function LusterApp() {
     showToast('تم تحديث بيانات المستخدم');
   };
 
+  const handleAdminUpdateUserRole = async (
+    uid: string,
+    email: string,
+    role: UserRole,
+    permissions: AdminPermission[],
+  ) => {
+    await adminUpdateUserRoleAndPermissions(uid, email, role, permissions);
+    showToast('تم حفظ الدور والصلاحيات في السحابة');
+  };
+
   const handleAdminDeleteUser = async (uid: string) => {
     await adminDeleteUserProfile(uid);
     setAdminCustomers((prev) => prev.filter((c) => c.uid !== uid));
@@ -463,11 +565,6 @@ function LusterApp() {
     if (!user) return;
     setBannerError('');
     try {
-      try {
-        window.localStorage.removeItem('dar_car_demo_dismissed_v1');
-      } catch {
-        // ignore storage errors
-      }
       const { addedCount } = await seedDemoData(user.uid);
       await Promise.all([loadAdminData(), loadAccountData(user)]);
       showToast(
@@ -485,11 +582,6 @@ function LusterApp() {
     if (!user) return;
     setBannerError('');
     try {
-      try {
-        window.localStorage.setItem('dar_car_demo_dismissed_v1', 'true');
-      } catch {
-        // ignore storage errors
-      }
       const { removedCount } = await clearDemoData(user.uid);
       await Promise.all([loadAdminData(), loadAccountData(user)]);
       showToast(
@@ -509,7 +601,7 @@ function LusterApp() {
     showToast('تم حفظ جدول الأوقات المتاحة');
   };
 
-  const isAdmin = isAuthorizedAdminEmail(user?.email);
+  const isAdmin = canAccessAdminPortal(user?.email, staffAccess);
 
   const upcomingCount = bookings.filter(
     (b) => b.status === 'confirmed' || b.status === 'in_progress',
@@ -533,24 +625,78 @@ function LusterApp() {
     </div>
   ) : null;
 
+  const handleSendVerifyEmail = async () => {
+    setVerifyingEmail(true);
+    try {
+      await sendCurrentUserEmailVerification();
+      showToast('تم إرسال رابط التفعيل إلى بريدك الإلكتروني');
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'تعذر إرسال رابط التفعيل حالياً.');
+    } finally {
+      setVerifyingEmail(false);
+    }
+  };
+
+  const handleCheckVerifyStatus = async () => {
+    setVerifyingEmail(true);
+    try {
+      const verified = await reloadCurrentAuthUser();
+      if (verified) {
+        setBannerError('');
+        showToast('تم توثيق بريدك الإلكتروني بنجاح');
+        await loadAdminData();
+      } else {
+        showToast('لم يتم توثيق البريد بعد. افتح الرابط المرسل إلى بريدك أولاً.');
+      }
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'تعذر التحقق من حالة البريد حالياً.');
+    } finally {
+      setVerifyingEmail(false);
+    }
+  };
+
   if (adminMode) {
+    const showVerifyActions = Boolean(user) && hasPortalAccess && !isCurrentAuthEmailVerified();
     return (
       <>
         {quotaBanner}
         {bannerError && (
-          <div className="bg-[#FEF2F2] border-b border-[#FECACA] text-[#991B1B] px-4 py-2.5 text-xs md:text-sm flex items-center justify-between gap-4 sticky top-0 z-50">
+          <div className="bg-[#FEF2F2] border-b border-[#FECACA] text-[#991B1B] px-4 py-2.5 text-xs md:text-sm flex flex-wrap items-center justify-between gap-3 sticky top-0 z-50">
             <span>{bannerError}</span>
-            <button
-              type="button"
-              onClick={() => setBannerError('')}
-              className="text-xs font-semibold underline shrink-0 cursor-pointer"
-            >
-              إغلاق
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {showVerifyActions && (
+                <>
+                  <button
+                    type="button"
+                    disabled={verifyingEmail}
+                    onClick={() => void handleSendVerifyEmail()}
+                    className="px-3 py-1.5 rounded-lg bg-[#0D5C75] text-white text-xs font-semibold hover:bg-[#094659] cursor-pointer disabled:opacity-60"
+                  >
+                    إرسال رابط التوثيق
+                  </button>
+                  <button
+                    type="button"
+                    disabled={verifyingEmail}
+                    onClick={() => void handleCheckVerifyStatus()}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-[#FECACA] text-[#991B1B] text-xs font-semibold hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-60"
+                  >
+                    تحققتُ بالفعل
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setBannerError('')}
+                className="text-xs font-semibold underline shrink-0 cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
           </div>
         )}
         <AdminView
           user={user}
+          staffAccess={staffAccess}
           bookings={adminBookings}
           vehicles={adminVehicles}
           customers={adminCustomers}
@@ -564,6 +710,7 @@ function LusterApp() {
           onSendNotification={handleAdminSendNotification}
           onCreateUser={handleAdminCreateUser}
           onUpdateUser={handleAdminUpdateUser}
+          onUpdateUserRole={handleAdminUpdateUserRole}
           onDeleteUser={handleAdminDeleteUser}
           onSeedDemoData={handleSeedDemoData}
           onClearDemoData={handleClearDemoData}

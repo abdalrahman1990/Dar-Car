@@ -51,11 +51,31 @@ export interface NotificationItem {
   createdAt: AppTimestamp;
 }
 
+export type UserRole = 'customer' | 'staff' | 'manager' | 'super_admin';
+
+export type AdminPermission =
+  | 'view_overview'
+  | 'manage_bookings'
+  | 'manage_customers'
+  | 'manage_schedule'
+  | 'send_alerts'
+  | 'manage_roles';
+
+export interface StaffAccessRecord {
+  uid: string;
+  email: string;
+  role: Exclude<UserRole, 'customer'>;
+  permissions: AdminPermission[];
+  updatedAt?: AppTimestamp;
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
   email: string;
   phone?: string;
+  role?: UserRole;
+  permissions?: AdminPermission[];
   cardNumber: string;
   tier: CardTier;
   washCredits: number;

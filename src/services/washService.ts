@@ -1,4 +1,20 @@
 import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  isAuthorizedAdminEmail,
   BLUEPRINT_LIMITS,
   computeTier,
   sanitizePlate,
@@ -6,15 +22,12 @@ import {
   type CreditPack,
   type WashPackage,
 } from '../lib/catalog.ts';
-import { updateAuthDisplayName } from '../lib/localAuth.ts';
+import { consumePendingPhone, updateAuthDisplayName } from '../lib/authService.ts';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { isValidRole, sanitizePermissions } from '../lib/rbac.ts';
 import { normalizeSyrianPhone, SYRIA_PHONE_ERROR } from '../lib/syriaPhone.ts';
-import {
-  hydrateRecord,
-  mutateStore,
-  nowSerializedTimestamp,
-  readStore,
-} from '../lib/localStore.ts';
 import type {
+  AdminPermission,
   AppUser,
   AvailabilitySettings,
   Booking,
@@ -25,7 +38,9 @@ import type {
   NotificationCategory,
   NotificationItem,
   PaymentMethod,
+  StaffAccessRecord,
   UserProfile,
+  UserRole,
   Vehicle,
   VehicleFormInput,
   WashReview,
@@ -55,6 +70,13 @@ function generateCardNumber(uid: string): string {
   const partA = String(1000 + (hash % 8999));
   const partB = String(1000 + ((hash >>> 12) % 8999));
   return `LC-${partA}-${partB}`;
+}
+
+let cachedAvailability: AvailabilitySettings | null = null;
+
+function sanitizePhoneForStore(raw?: string): string {
+  if (!raw || !raw.trim()) return '';
+  return normalizeSyrianPhone(raw) ?? '';
 }
 
 export function normalizeVehiclePayload(input: VehicleFormInput) {
@@ -87,75 +109,123 @@ export function normalizeVehiclePayload(input: VehicleFormInput) {
 }
 
 export async function ensureUserProfile(user: AppUser): Promise<UserProfile> {
-  return mutateStore((db) => {
-    const existing = db.users[user.uid];
-    if (existing) {
-      if (!existing.phone && user.phone) {
-        const updated = {
-          ...existing,
-          phone: user.phone,
-          updatedAt: nowSerializedTimestamp(),
+  const userRef = doc(db, 'users', user.uid);
+  const path = `users/${user.uid}`;
+  const pendingPhone = consumePendingPhone(user.uid);
+  const resolvedPhone = sanitizePhoneForStore(user.phone || pendingPhone);
+
+  let snap;
+  try {
+    snap = await getDoc(userRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (snap.exists()) {
+    const data = snap.data() as UserProfile;
+    const emailPrefix = (user.email || '').trim().toLowerCase().split('@')[0] || '';
+    const incomingName = (user.displayName || '').trim().slice(0, 80);
+    const needsPhone = Boolean((!data.phone || !data.phone.trim()) && resolvedPhone);
+    const needsName = Boolean(
+      incomingName.length >= 2 &&
+        incomingName !== emailPrefix &&
+        (!data.displayName || data.displayName === emailPrefix || data.displayName === 'عميل'),
+    );
+    if (needsPhone || needsName) {
+      const updates: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (needsPhone) updates.phone = resolvedPhone;
+      if (needsName) updates.displayName = incomingName;
+      try {
+        await updateDoc(userRef, updates);
+        return {
+          ...data,
+          ...(needsPhone ? { phone: resolvedPhone } : {}),
+          ...(needsName ? { displayName: incomingName } : {}),
         };
-        db.users[user.uid] = updated;
-        return hydrateRecord<UserProfile>(updated);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
       }
-      return hydrateRecord<UserProfile>(existing);
     }
-    const email = (user.email || '').trim().slice(0, 120);
-    const displayName = (user.displayName || email.split('@')[0] || 'Driver').trim().slice(0, 80);
-    const now = nowSerializedTimestamp();
-    const newProfile = {
-      uid: user.uid,
-      displayName,
-      email,
-      phone: (user.phone || '').trim().slice(0, 20),
-      cardNumber: generateCardNumber(user.uid),
-      tier: 'standard' as const,
-      washCredits: 0,
-      stampCount: 0,
-      totalWashes: 0,
-      createdAt: now,
-      updatedAt: now,
-    };
-    db.users[user.uid] = newProfile;
-    return hydrateRecord<UserProfile>(newProfile);
-  });
+    return data;
+  }
+
+  const email = (user.email || '').trim().toLowerCase().slice(0, 120);
+  const displayName = (user.displayName || email.split('@')[0] || 'عميل').trim().slice(0, 80);
+  const payload = {
+    uid: user.uid,
+    displayName,
+    email,
+    phone: resolvedPhone,
+    role: 'customer' as UserRole,
+    permissions: [] as AdminPermission[],
+    cardNumber: generateCardNumber(user.uid),
+    tier: 'standard' as const,
+    washCredits: 0,
+    stampCount: 0,
+    totalWashes: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(userRef, payload);
+    const createdSnap = await getDoc(userRef);
+    return (createdSnap.data() ?? payload) as UserProfile;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
 }
 
 export async function fetchVehicles(uid: string): Promise<Vehicle[]> {
-  const db = readStore();
-  return Object.entries(db.vehicles)
-    .filter(([, raw]) => raw.ownerId === uid)
-    .map(([id, raw]) => hydrateRecord<Vehicle>(raw, id))
-    .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0))
-    .slice(0, 30);
+  const path = 'vehicles';
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Vehicle, 'id'>) }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function fetchBookings(uid: string): Promise<Booking[]> {
-  const db = readStore();
-  return Object.entries(db.bookings)
-    .filter(([, raw]) => raw.ownerId === uid)
-    .map(([id, raw]) => hydrateRecord<Booking>(raw, id))
-    .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0))
-    .slice(0, 50);
+  const path = 'bookings';
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Booking, 'id'>) }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function fetchCardTransactions(uid: string): Promise<CardTransaction[]> {
-  const db = readStore();
-  return Object.entries(db.cardTransactions)
-    .filter(([, raw]) => raw.ownerId === uid)
-    .map(([id, raw]) => hydrateRecord<CardTransaction>(raw, id))
-    .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0))
-    .slice(0, 40);
+  const path = 'cardTransactions';
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(40));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CardTransaction, 'id'>) }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function fetchNotifications(uid: string): Promise<NotificationItem[]> {
-  const db = readStore();
-  return Object.entries(db.notifications)
-    .filter(([, raw]) => raw.recipientId === uid)
-    .map(([id, raw]) => hydrateRecord<NotificationItem>(raw, id))
-    .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0))
-    .slice(0, 40);
+  const path = 'notifications';
+  try {
+    const q = query(collection(db, path), where('recipientId', '==', uid), limit(40));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>) }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function createNotification(args: {
@@ -171,46 +241,53 @@ export async function createNotification(args: {
   if (title.length < 2 || body.length < 2) {
     throw new Error('يجب أن يتكون عنوان الإشعار ونصه من حرفين على الأقل.');
   }
-  mutateStore((db) => {
-    db.notifications[notifId] = {
+  const path = `notifications/${notifId}`;
+  try {
+    await setDoc(doc(db, 'notifications', notifId), {
       recipientId: args.recipientId,
       title,
       body,
       category: args.category,
       bookingId: (args.bookingId || '').slice(0, 128),
       read: false,
-      createdAt: nowSerializedTimestamp(),
-    };
-  });
-  return notifId;
+      createdAt: serverTimestamp(),
+    });
+    return notifId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
 }
 
 export async function markNotificationRead(notifId: string): Promise<void> {
-  mutateStore((db) => {
-    const existing = db.notifications[notifId];
-    if (existing) {
-      db.notifications[notifId] = { ...existing, read: true };
-    }
-  });
+  const path = `notifications/${notifId}`;
+  try {
+    await updateDoc(doc(db, 'notifications', notifId), { read: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function markAllNotificationsRead(items: NotificationItem[]): Promise<void> {
-  const unread = items.filter((n) => !n.read);
+  const unread = items.filter((n) => !n.read).slice(0, 30);
   if (unread.length === 0) return;
-  mutateStore((db) => {
-    for (const item of unread.slice(0, 30)) {
-      const existing = db.notifications[item.id];
-      if (existing) {
-        db.notifications[item.id] = { ...existing, read: true };
-      }
+  try {
+    const batch = writeBatch(db);
+    for (const item of unread) {
+      batch.update(doc(db, 'notifications', item.id), { read: true });
     }
-  });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'notifications');
+  }
 }
 
 export async function deleteNotification(notifId: string): Promise<void> {
-  mutateStore((db) => {
-    delete db.notifications[notifId];
-  });
+  const path = `notifications/${notifId}`;
+  try {
+    await deleteDoc(doc(db, 'notifications', notifId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export function triggerBrowserNotification(title: string, body: string): void {
@@ -232,64 +309,70 @@ export async function saveVehicle(
 ): Promise<string> {
   const clean = normalizeVehiclePayload(input);
   const targetId = editingId || generateId('veh');
-  const now = nowSerializedTimestamp();
+  const shouldBeDefault = clean.isDefault || existingVehicles.length === 0;
 
-  mutateStore((db) => {
+  try {
+    const batch = writeBatch(db);
     if (clean.isDefault) {
       for (const veh of existingVehicles) {
-        if (veh.id !== targetId && veh.isDefault && db.vehicles[veh.id]) {
-          db.vehicles[veh.id] = {
-            ...db.vehicles[veh.id],
+        if (veh.id !== targetId && veh.isDefault) {
+          batch.update(doc(db, 'vehicles', veh.id), {
             isDefault: false,
-            updatedAt: now,
-          };
+            updatedAt: serverTimestamp(),
+          });
         }
       }
     }
 
-    const shouldBeDefault = clean.isDefault || existingVehicles.length === 0;
-
-    if (editingId && db.vehicles[editingId]) {
-      db.vehicles[editingId] = {
-        ...db.vehicles[editingId],
+    const vehRef = doc(db, 'vehicles', targetId);
+    if (editingId) {
+      batch.update(vehRef, {
         ...clean,
         isDefault: shouldBeDefault,
-        updatedAt: now,
-      };
+        updatedAt: serverTimestamp(),
+      });
     } else {
-      db.vehicles[targetId] = {
+      batch.set(vehRef, {
         ownerId: uid,
         ...clean,
         isDefault: shouldBeDefault,
-        createdAt: now,
-        updatedAt: now,
-      };
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     }
-  });
 
-  return targetId;
+    await batch.commit();
+    return targetId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `vehicles/${targetId}`);
+  }
 }
 
 export async function setDefaultVehicle(targetId: string, existingVehicles: Vehicle[]): Promise<void> {
-  const now = nowSerializedTimestamp();
-  mutateStore((db) => {
+  try {
+    const batch = writeBatch(db);
     for (const veh of existingVehicles) {
       const nextDefault = veh.id === targetId;
-      if (veh.isDefault !== nextDefault && db.vehicles[veh.id]) {
-        db.vehicles[veh.id] = {
-          ...db.vehicles[veh.id],
+      if (veh.isDefault !== nextDefault) {
+        batch.update(doc(db, 'vehicles', veh.id), {
           isDefault: nextDefault,
-          updatedAt: now,
-        };
+          updatedAt: serverTimestamp(),
+        });
       }
     }
-  });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'vehicles');
+  }
 }
 
 export async function removeVehicle(vehicleId: string): Promise<void> {
-  mutateStore((db) => {
-    delete db.vehicles[vehicleId];
-  });
+  const path = `vehicles/${vehicleId}`;
+  try {
+    await deleteDoc(doc(db, 'vehicles', vehicleId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export interface CreateBookingArgs {
@@ -340,7 +423,8 @@ export async function createBooking(
   if (!BLUEPRINT_LIMITS.datePattern.test(date)) {
     throw new Error('يرجى اختيار تاريخ موعد صحيح.');
   }
-  const availableSlots = getAvailableSlotsForDate(readAvailabilitySettingsSync(), date);
+  const currentAvail = cachedAvailability ?? (await fetchAvailabilitySettings());
+  const availableSlots = getAvailableSlotsForDate(currentAvail, date);
   if (availableSlots.length === 0) {
     throw new Error('لا توجد أوقات متاحة في اليوم المحدد. يرجى اختيار يوم آخر.');
   }
@@ -350,11 +434,10 @@ export async function createBooking(
 
   const bookingId = generateId('bkg');
   const confirmationCode = generateConfirmationCode();
-  const now = nowSerializedTimestamp();
 
   let vehicleId = existingVehicleId || '';
   let carSnapshot: CarSnapshot;
-  let newVehicleRecord: Record<string, unknown> | null = null;
+  let newVehicleData: Record<string, unknown> | null = null;
   let normalizedNewDefault = false;
 
   if (existingVehicleId) {
@@ -374,12 +457,12 @@ export async function createBooking(
     const normalized = normalizeVehiclePayload(newVehicleInput);
     vehicleId = generateId('veh');
     normalizedNewDefault = normalized.isDefault;
-    newVehicleRecord = {
+    newVehicleData = {
       ownerId: uid,
       ...normalized,
       isDefault: existingVehicles.length === 0 ? true : normalized.isDefault,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     };
     carSnapshot = {
       makeModel: normalized.makeModel,
@@ -405,23 +488,24 @@ export async function createBooking(
     BLUEPRINT_LIMITS.notifBodyMax,
   );
 
-  mutateStore((db) => {
-    if (newVehicleRecord) {
+  try {
+    const batch = writeBatch(db);
+
+    if (newVehicleData) {
       if (normalizedNewDefault) {
         for (const veh of existingVehicles) {
-          if (veh.isDefault && db.vehicles[veh.id]) {
-            db.vehicles[veh.id] = {
-              ...db.vehicles[veh.id],
+          if (veh.isDefault) {
+            batch.update(doc(db, 'vehicles', veh.id), {
               isDefault: false,
-              updatedAt: now,
-            };
+              updatedAt: serverTimestamp(),
+            });
           }
         }
       }
-      db.vehicles[vehicleId] = newVehicleRecord;
+      batch.set(doc(db, 'vehicles', vehicleId), newVehicleData);
     }
 
-    db.bookings[bookingId] = {
+    batch.set(doc(db, 'bookings', bookingId), {
       ownerId: uid,
       vehicleId,
       confirmationCode,
@@ -441,53 +525,50 @@ export async function createBooking(
       paymentMethod: effectivePayment,
       status: 'confirmed',
       notes: notes.trim().slice(0, BLUEPRINT_LIMITS.notesMax),
-      createdAt: now,
-      updatedAt: now,
-    };
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
 
-    const currentUser = db.users[uid];
-    if (currentUser) {
-      const currentCredits = Number(currentUser.washCredits ?? profile.washCredits);
-      const currentWashes = Number(currentUser.totalWashes ?? profile.totalWashes);
-      const currentStamps = Number(currentUser.stampCount ?? profile.stampCount);
-      const nextCredits = useWashCard ? Math.max(0, currentCredits - 1) : currentCredits;
-      const nextWashes = currentWashes + 1;
-      const nextStamps = Math.min(6, currentStamps + 1);
-      const nextTier = computeTier(Math.max(nextWashes, nextCredits));
+    const nextCredits = useWashCard ? Math.max(0, profile.washCredits - 1) : profile.washCredits;
+    const nextWashes = profile.totalWashes + 1;
+    const nextStamps = Math.min(6, profile.stampCount + 1);
+    const nextTier = computeTier(Math.max(nextWashes, nextCredits));
 
-      db.users[uid] = {
-        ...currentUser,
-        washCredits: nextCredits,
-        stampCount: nextStamps,
-        totalWashes: nextWashes,
-        tier: nextTier,
-        updatedAt: now,
-      };
-    }
+    batch.update(doc(db, 'users', uid), {
+      washCredits: nextCredits,
+      stampCount: nextStamps,
+      totalWashes: nextWashes,
+      tier: nextTier,
+      updatedAt: serverTimestamp(),
+    });
 
     if (useWashCard) {
       const txId = generateId('tx');
-      db.cardTransactions[txId] = {
+      batch.set(doc(db, 'cardTransactions', txId), {
         ownerId: uid,
         txType: 'redemption',
         title: `${pkg.name} · ${carSnapshot.plateNumber}`.slice(0, 80),
         creditsDelta: -1,
         amountUsd: 0,
         bookingId,
-        createdAt: now,
-      };
+        createdAt: serverTimestamp(),
+      });
     }
 
-    db.notifications[notifId] = {
+    batch.set(doc(db, 'notifications', notifId), {
       recipientId: uid,
       title: notifTitle,
       body: notifBody,
       category: 'booking',
       bookingId,
       read: false,
-      createdAt: now,
-    };
-  });
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `bookings/${bookingId}`);
+  }
 
   triggerBrowserNotification(notifTitle, notifBody);
   return { bookingId, confirmationCode, vehicleId };
@@ -501,95 +582,93 @@ export async function rescheduleBooking(
   notes: string,
   recipientId?: string,
 ): Promise<void> {
-  const availableSlots = getAvailableSlotsForDate(readAvailabilitySettingsSync(), date);
+  const currentAvail = cachedAvailability ?? (await fetchAvailabilitySettings());
+  const availableSlots = getAvailableSlotsForDate(currentAvail, date);
   if (availableSlots.length === 0) {
     throw new Error('لا توجد أوقات متاحة في اليوم المحدد. يرجى اختيار يوم آخر.');
   }
   if (!availableSlots.includes(timeSlot)) {
     throw new Error('الوقت المحدد غير متاح حالياً. يرجى اختيار وقت آخر.');
   }
-  const now = nowSerializedTimestamp();
-  mutateStore((db) => {
-    const existing = db.bookings[bookingId];
-    if (existing) {
-      db.bookings[bookingId] = {
-        ...existing,
-        date,
-        timeSlot: timeSlot.slice(0, 20),
-        locationAddress: locationAddress.trim().slice(0, BLUEPRINT_LIMITS.addressMax),
-        notes: notes.trim().slice(0, BLUEPRINT_LIMITS.notesMax),
-        updatedAt: now,
-      };
-    }
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', bookingId), {
+      date,
+      timeSlot: timeSlot.slice(0, 20),
+      locationAddress: locationAddress.trim().slice(0, BLUEPRINT_LIMITS.addressMax),
+      notes: notes.trim().slice(0, BLUEPRINT_LIMITS.notesMax),
+      updatedAt: serverTimestamp(),
+    });
     if (recipientId) {
       const notifId = generateId('ntf');
-      db.notifications[notifId] = {
+      batch.set(doc(db, 'notifications', notifId), {
         recipientId,
         title: 'تم إعادة جدولة الموعد',
         body: `تم نقل الموعد إلى ${date} الساعة ${timeSlot}.`.slice(0, BLUEPRINT_LIMITS.notifBodyMax),
         category: 'status',
         bookingId,
         read: false,
-        createdAt: now,
-      };
+        createdAt: serverTimestamp(),
+      });
     }
-  });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `bookings/${bookingId}`);
+  }
 }
 
 export async function cancelBooking(bookingId: string, recipientId?: string): Promise<void> {
-  const now = nowSerializedTimestamp();
-  mutateStore((db) => {
-    const existing = db.bookings[bookingId];
-    if (existing) {
-      db.bookings[bookingId] = {
-        ...existing,
-        status: 'cancelled',
-        updatedAt: now,
-      };
-    }
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', bookingId), {
+      status: 'cancelled',
+      updatedAt: serverTimestamp(),
+    });
     if (recipientId) {
       const notifId = generateId('ntf');
-      db.notifications[notifId] = {
+      batch.set(doc(db, 'notifications', notifId), {
         recipientId,
         title: 'تم إلغاء الموعد',
         body: 'تم إلغاء حجز غسيل السيارة الخاص بك.',
         category: 'status',
         bookingId,
         read: false,
-        createdAt: now,
-      };
+        createdAt: serverTimestamp(),
+      });
     }
-  });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `bookings/${bookingId}`);
+  }
 }
 
 export async function completeBooking(bookingId: string, recipientId?: string): Promise<void> {
-  const now = nowSerializedTimestamp();
-  mutateStore((db) => {
-    const existing = db.bookings[bookingId];
-    if (existing) {
-      db.bookings[bookingId] = {
-        ...existing,
-        status: 'completed',
-        updatedAt: now,
-      };
-    }
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', bookingId), {
+      status: 'completed',
+      updatedAt: serverTimestamp(),
+    });
     if (recipientId) {
       const notifId = generateId('ntf');
-      db.notifications[notifId] = {
+      batch.set(doc(db, 'notifications', notifId), {
         recipientId,
         title: 'اكتمل الغسيل',
         body: 'سيارتك نظيفة وجاهزة الآن. شكراً لاختيارك Dar & Car.',
         category: 'status',
         bookingId,
         read: false,
-        createdAt: now,
-      };
+        createdAt: serverTimestamp(),
+      });
     }
-  });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `bookings/${bookingId}`);
+  }
 }
 
 export async function topUpWashCard(uid: string, profile: UserProfile, pack: CreditPack): Promise<void> {
-  const now = nowSerializedTimestamp();
   const nextCredits = Math.min(500, profile.washCredits + pack.credits);
   const nextTier = computeTier(Math.max(profile.totalWashes, nextCredits));
   const txId = generateId('tx');
@@ -597,37 +676,35 @@ export async function topUpWashCard(uid: string, profile: UserProfile, pack: Cre
   const notifTitle = 'تم شحن بطاقة الغسيل';
   const notifBody = `تمت إضافة ${pack.credits} رصيد (${pack.label}). الرصيد الجديد: ${nextCredits}.`;
 
-  mutateStore((db) => {
-    const currentUser = db.users[uid];
-    if (currentUser) {
-      db.users[uid] = {
-        ...currentUser,
-        washCredits: nextCredits,
-        tier: nextTier,
-        updatedAt: now,
-      };
-    }
-
-    db.cardTransactions[txId] = {
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), {
+      washCredits: nextCredits,
+      tier: nextTier,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'cardTransactions', txId), {
       ownerId: uid,
       txType: 'top_up',
       title: `${pack.label} (+${pack.credits} رصيد)`.slice(0, 80),
       creditsDelta: pack.credits,
       amountUsd: pack.priceUsd,
       bookingId: '',
-      createdAt: now,
-    };
-
-    db.notifications[notifId] = {
+      createdAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', notifId), {
       recipientId: uid,
       title: notifTitle,
       body: notifBody,
       category: 'card',
       bookingId: '',
       read: false,
-      createdAt: now,
-    };
-  });
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+  }
 
   triggerBrowserNotification(notifTitle, notifBody);
 }
@@ -635,12 +712,16 @@ export async function topUpWashCard(uid: string, profile: UserProfile, pack: Cre
 // --- Post-Wash Reviews ---
 
 export async function fetchReviews(uid: string): Promise<WashReview[]> {
-  const db = readStore();
-  return Object.entries(db.reviews)
-    .filter(([, raw]) => raw.ownerId === uid)
-    .map(([id, raw]) => hydrateRecord<WashReview>(raw, id))
-    .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0))
-    .slice(0, 50);
+  const path = 'reviews';
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<WashReview, 'id'>) }))
+      .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function saveWashReview(
@@ -669,21 +750,20 @@ export async function saveWashReview(
 
   const packageName = input.packageName.trim().slice(0, 60) || 'غسيل سيارة';
   const carLabel = input.carLabel.trim().slice(0, BLUEPRINT_LIMITS.reviewCarLabelMax) || 'سيارة';
-  const now = nowSerializedTimestamp();
 
-  return mutateStore((db) => {
-    const existing = db.reviews[bookingId];
-    if (isExisting && existing) {
-      db.reviews[bookingId] = {
-        ...existing,
+  const revRef = doc(db, 'reviews', bookingId);
+  const path = `reviews/${bookingId}`;
+  try {
+    if (isExisting) {
+      await updateDoc(revRef, {
         rating,
         highlights: cleanHighlights,
         comment: cleanComment,
         photos: cleanPhotos,
-        updatedAt: now,
-      };
+        updatedAt: serverTimestamp(),
+      });
     } else {
-      db.reviews[bookingId] = {
+      await setDoc(revRef, {
         bookingId,
         ownerId: uid,
         packageName: packageName.length >= 2 ? packageName : 'غسيل سيارة',
@@ -692,52 +772,99 @@ export async function saveWashReview(
         highlights: cleanHighlights,
         comment: cleanComment,
         photos: cleanPhotos,
-        createdAt: now,
-        updatedAt: now,
-      };
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     }
-    return hydrateRecord<WashReview>(db.reviews[bookingId], bookingId);
-  });
+    const snap = await getDoc(revRef);
+    return { id: snap.id, ...(snap.data() as Omit<WashReview, 'id'>) };
+  } catch (error) {
+    handleFirestoreError(error, isExisting ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
 }
 
 export async function deleteWashReview(bookingId: string): Promise<void> {
-  mutateStore((db) => {
-    delete db.reviews[bookingId];
-  });
+  const path = `reviews/${bookingId}`;
+  try {
+    await deleteDoc(doc(db, 'reviews', bookingId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 // --- Admin Operations ---
 
 export async function fetchAllBookingsAdmin(): Promise<Booking[]> {
-  const db = readStore();
-  return Object.entries(db.bookings)
-    .map(([id, raw]) => hydrateRecord<Booking>(raw, id))
-    .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0))
-    .slice(0, 150);
+  const path = 'bookings';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(150)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Booking, 'id'>) }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function fetchAllVehiclesAdmin(): Promise<Vehicle[]> {
-  const db = readStore();
-  return Object.entries(db.vehicles)
-    .map(([id, raw]) => hydrateRecord<Vehicle>(raw, id))
-    .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0))
-    .slice(0, 150);
+  const path = 'vehicles';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(150)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Vehicle, 'id'>) }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
-  const db = readStore();
-  return Object.values(db.users)
-    .map((raw) => hydrateRecord<UserProfile>(raw))
-    .sort((a, b) => (b.totalWashes ?? 0) - (a.totalWashes ?? 0))
-    .slice(0, 100);
+  const path = 'users';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(200)));
+    return snap.docs
+      .map((d) => d.data() as UserProfile)
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function fetchAllReviewsAdmin(): Promise<WashReview[]> {
-  const db = readStore();
-  return Object.entries(db.reviews)
-    .map(([id, raw]) => hydrateRecord<WashReview>(raw, id))
-    .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0))
-    .slice(0, 100);
+  const path = 'reviews';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<WashReview, 'id'>) }))
+      .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeOwnStaffAccess(
+  uid: string,
+  onUpdate: (access: StaffAccessRecord | null) => void,
+): () => void {
+  return onSnapshot(
+    doc(db, 'staffAccess', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      const data = snap.data() as StaffAccessRecord;
+      if (!data.role || data.role === ('customer' as string)) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate(data);
+    },
+    (error) => {
+      console.warn('Staff access listener notice:', error);
+      onUpdate(null);
+    },
+  );
 }
 
 export async function adminCreateUserProfile(input: {
@@ -746,6 +873,8 @@ export async function adminCreateUserProfile(input: {
   phone?: string;
   washCredits: number;
   tier: UserProfile['tier'];
+  role?: UserRole;
+  permissions?: AdminPermission[];
 }): Promise<UserProfile> {
   const cleanName = input.displayName.trim().slice(0, 80);
   if (!cleanName) {
@@ -769,34 +898,94 @@ export async function adminCreateUserProfile(input: {
     : 0;
   const cleanTier: UserProfile['tier'] =
     input.tier === 'silver' || input.tier === 'gold' ? input.tier : 'standard';
+  const cleanRole: UserRole = isValidRole(input.role) ? input.role : 'customer';
+  const cleanPermissions = sanitizePermissions(input.permissions, cleanRole);
 
-  return mutateStore((db) => {
-    const duplicate = Object.values(db.users).some(
-      (u) => typeof u.email === 'string' && u.email.toLowerCase() === cleanEmail,
-    );
-    if (duplicate) {
+  const uid = generateId('usr');
+  const cardNumber = generateCardNumber(uid);
+  const userRef = doc(db, 'users', uid);
+
+  try {
+    const existing = await getDocs(query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1)));
+    if (!existing.empty) {
       throw new Error('يوجد مستخدم مسجّل بهذا البريد الإلكتروني بالفعل.');
     }
 
-    const uid = generateId('usr');
-    const cardNumber = generateCardNumber(uid);
-    const now = nowSerializedTimestamp();
-    const record = {
+    const batch = writeBatch(db);
+    batch.set(userRef, {
       uid,
       displayName: cleanName,
       email: cleanEmail,
       phone: cleanPhone,
+      role: cleanRole,
+      permissions: cleanPermissions,
       cardNumber,
       tier: cleanTier,
       washCredits: cleanCredits,
       stampCount: 0,
       totalWashes: 0,
-      createdAt: now,
-      updatedAt: now,
-    };
-    db.users[uid] = record;
-    return hydrateRecord<UserProfile>(record);
-  });
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    if (cleanRole !== 'customer' && !isAuthorizedAdminEmail(cleanEmail)) {
+      batch.set(doc(db, 'staffAccess', uid), {
+        uid,
+        email: cleanEmail,
+        role: cleanRole,
+        permissions: cleanPermissions,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    const createdSnap = await getDoc(userRef);
+    return createdSnap.data() as UserProfile;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('يوجد مستخدم')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, `users/${uid}`);
+  }
+}
+
+export async function adminUpdateUserRoleAndPermissions(
+  uid: string,
+  email: string,
+  role: UserRole,
+  permissions: AdminPermission[],
+): Promise<{ role: UserRole; permissions: AdminPermission[] }> {
+  const cleanEmail = email.trim().toLowerCase().slice(0, 120);
+  if (isAuthorizedAdminEmail(cleanEmail)) {
+    throw new Error('لا يمكن تعديل دور أو صلاحيات المدير العام الأساسي للنظام.');
+  }
+  const cleanRole: UserRole = isValidRole(role) ? role : 'customer';
+  const cleanPermissions = sanitizePermissions(permissions, cleanRole);
+
+  const path = `users/${uid}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), {
+      role: cleanRole,
+      permissions: cleanPermissions,
+      updatedAt: serverTimestamp(),
+    });
+    const staffRef = doc(db, 'staffAccess', uid);
+    if (cleanRole === 'customer') {
+      batch.delete(staffRef);
+    } else {
+      batch.set(staffRef, {
+        uid,
+        email: cleanEmail,
+        role: cleanRole,
+        permissions: cleanPermissions,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return { role: cleanRole, permissions: cleanPermissions };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function adminUpdateUserProfile(
@@ -832,25 +1021,30 @@ export async function adminUpdateUserProfile(
   const cleanTier: UserProfile['tier'] =
     input.tier === 'silver' || input.tier === 'gold' ? input.tier : 'standard';
 
-  mutateStore((db) => {
-    const existing = db.users[uid];
-    if (existing) {
-      db.users[uid] = {
-        ...existing,
-        displayName: cleanName,
-        ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
-        washCredits: cleanCredits,
-        tier: cleanTier,
-        updatedAt: nowSerializedTimestamp(),
-      };
-    }
-  });
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      displayName: cleanName,
+      ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
+      washCredits: cleanCredits,
+      tier: cleanTier,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function adminDeleteUserProfile(uid: string): Promise<void> {
-  mutateStore((db) => {
-    delete db.users[uid];
-  });
+  const path = `users/${uid}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'users', uid));
+    batch.delete(doc(db, 'staffAccess', uid));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function adminUpdateBookingStatus(
@@ -870,27 +1064,26 @@ export async function adminUpdateBookingStatus(
     cancelled: `تم إلغاء الحجز ${booking.confirmationCode} لسيارة ${booking.carSnapshot.makeModel}.`,
   };
 
-  const now = nowSerializedTimestamp();
-  mutateStore((db) => {
-    const existing = db.bookings[booking.id];
-    if (existing) {
-      db.bookings[booking.id] = {
-        ...existing,
-        status: nextStatus,
-        updatedAt: now,
-      };
-    }
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', booking.id), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
     const notifId = generateId('ntf');
-    db.notifications[notifId] = {
+    batch.set(doc(db, 'notifications', notifId), {
       recipientId: booking.ownerId,
       title: statusTitles[nextStatus].slice(0, BLUEPRINT_LIMITS.notifTitleMax),
       body: statusBodies[nextStatus].slice(0, BLUEPRINT_LIMITS.notifBodyMax),
       category: 'status',
       bookingId: booking.id,
       read: false,
-      createdAt: now,
-    };
-  });
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `bookings/${booking.id}`);
+  }
 
   triggerBrowserNotification(statusTitles[nextStatus], statusBodies[nextStatus]);
 }
@@ -898,17 +1091,15 @@ export async function adminUpdateBookingStatus(
 export async function updateDisplayName(uid: string, displayName: string): Promise<void> {
   const clean = displayName.trim().slice(0, 80);
   if (!clean) return;
-  mutateStore((db) => {
-    const existing = db.users[uid];
-    if (existing) {
-      db.users[uid] = {
-        ...existing,
-        displayName: clean,
-        updatedAt: nowSerializedTimestamp(),
-      };
-    }
-  });
-  updateAuthDisplayName(clean);
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      displayName: clean,
+      updatedAt: serverTimestamp(),
+    });
+    await updateAuthDisplayName(clean);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
 }
 
 // --- Availability Schedule Settings ---
@@ -963,11 +1154,6 @@ function sanitizeAvailability(raw: unknown): AvailabilitySettings {
   };
 }
 
-function readAvailabilitySettingsSync(): AvailabilitySettings {
-  const db = readStore();
-  return sanitizeAvailability(db.settings?.availability);
-}
-
 export function getAvailableSlotsForDate(
   settings: AvailabilitySettings,
   isoDate: string,
@@ -979,19 +1165,45 @@ export function getAvailableSlotsForDate(
 }
 
 export async function fetchAvailabilitySettings(): Promise<AvailabilitySettings> {
-  return readAvailabilitySettingsSync();
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'availability'));
+    const next = snap.exists() ? sanitizeAvailability(snap.data()) : getDefaultAvailability();
+    cachedAvailability = next;
+    return next;
+  } catch {
+    return cachedAvailability ?? getDefaultAvailability();
+  }
+}
+
+export function subscribeAvailabilitySettings(
+  onUpdate: (settings: AvailabilitySettings) => void,
+): () => void {
+  return onSnapshot(
+    doc(db, 'settings', 'availability'),
+    (snap) => {
+      const next = snap.exists() ? sanitizeAvailability(snap.data()) : getDefaultAvailability();
+      cachedAvailability = next;
+      onUpdate(next);
+    },
+    (error) => {
+      console.error('Availability snapshot error:', error);
+    },
+  );
 }
 
 export async function saveAvailabilitySettings(
   next: AvailabilitySettings,
 ): Promise<AvailabilitySettings> {
   const cleaned = sanitizeAvailability(next);
-  mutateStore((db) => {
-    db.settings.availability = {
+  const path = 'settings/availability';
+  try {
+    await setDoc(doc(db, 'settings', 'availability'), {
       ...cleaned,
-      updatedAt: nowSerializedTimestamp(),
-    };
-  });
-  return cleaned;
+      updatedAt: serverTimestamp(),
+    });
+    cachedAvailability = cleaned;
+    return cleaned;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
 }
-

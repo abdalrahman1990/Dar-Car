@@ -1,7 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, Loader2, Lock, Mail, Phone, User as UserIcon, X } from 'lucide-react';
-import { loginWithEmail, registerWithEmail, resetPasswordWithEmail } from '../lib/localAuth.ts';
+import {
+  loginWithEmail,
+  registerWithEmail,
+  resetPasswordWithEmail,
+} from '../lib/authService.ts';
 import { normalizeSyrianPhone, SYRIA_PHONE_ERROR } from '../lib/syriaPhone.ts';
+import { ensureUserProfile } from '../services/washService.ts';
 import { BrandLogo } from './BrandLogo.tsx';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
@@ -58,12 +63,28 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
       return;
     }
 
+    if (mode === 'reset') {
+      setBusy(true);
+      try {
+        await resetPasswordWithEmail(cleanEmail);
+        setInfo('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+        setMode('signin');
+        setPassword('');
+        setConfirmPassword('');
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'تعذر إرسال رابط إعادة تعيين كلمة المرور حالياً.',
+        );
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     if (password.length < 6) {
-      setError(
-        mode === 'reset'
-          ? 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل.'
-          : 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.',
-      );
+      setError('يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.');
       return;
     }
 
@@ -83,27 +104,18 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
       }
     }
 
-    if (mode === 'reset' && password !== confirmPassword) {
-      setError('كلمتا المرور غير متطابقتين.');
-      return;
-    }
-
     setBusy(true);
     try {
       if (mode === 'signin') {
-        await loginWithEmail(cleanEmail, password);
+        const appUser = await loginWithEmail(cleanEmail, password);
+        await ensureUserProfile(appUser);
         onSuccess?.('تم تسجيل الدخول بنجاح');
         onClose();
-      } else if (mode === 'signup') {
-        await registerWithEmail(displayName, phone, cleanEmail, password);
-        onSuccess?.('تم إنشاء حسابك بنجاح');
-        onClose();
       } else {
-        await resetPasswordWithEmail(cleanEmail, password);
-        setInfo('تم تحديث كلمة المرور بنجاح. يمكنك تسجيل الدخول الآن.');
-        setMode('signin');
-        setPassword('');
-        setConfirmPassword('');
+        const appUser = await registerWithEmail(displayName, phone, cleanEmail, password);
+        await ensureUserProfile(appUser);
+        onSuccess?.('تم إنشاء حسابك وحفظ بياناتك بنجاح');
+        onClose();
       }
     } catch (err) {
       setError(
@@ -136,14 +148,14 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
                   ? 'تسجيل الدخول'
                   : mode === 'signup'
                     ? 'إنشاء حساب جديد'
-                    : 'تغيير كلمة المرور'}
+                    : 'استعادة كلمة المرور'}
               </h2>
               <p className="text-xs text-[#4B6175] mt-0.5">
                 {mode === 'signin'
-                  ? 'أدخل بريدك الإلكتروني وكلمة المرور للمتابعة'
+                  ? 'سجّل الدخول لمزامنة سياراتك ومواعيدك على جميع أجهزتك'
                   : mode === 'signup'
-                    ? 'أنشئ حسابك لحفظ سياراتك وحجز مواعيد الغسيل'
-                    : 'أدخل بريدك الإلكتروني وكلمة المرور الجديدة'}
+                    ? 'أنشئ حسابك ليظهر فوراً في النظام ويُحفظ سحابياً'
+                    : 'سنرسل لك رابط إعادة تعيين كلمة المرور عبر البريد'}
               </p>
             </div>
           </div>
@@ -267,58 +279,56 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
             </div>
           </label>
 
-          <label className="block space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#0F2130]">
-                {mode === 'reset' ? 'كلمة المرور الجديدة' : 'كلمة المرور'}
-              </span>
-              {mode === 'signin' && (
+          {mode !== 'reset' && (
+            <label className="block space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#0F2130]">كلمة المرور</span>
+                {mode === 'signin' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('reset');
+                      setError('');
+                      setInfo('');
+                      setPassword('');
+                      setConfirmPassword('');
+                    }}
+                    className="text-[11px] font-medium text-[#0D5C75] hover:underline cursor-pointer"
+                  >
+                    نسيت كلمة المرور؟
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-[#6B8196] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  dir="ltr"
+                  autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full min-h-[46px] ps-10 pe-11 rounded-2xl border border-[#DCE6F0] bg-white text-sm text-start text-[#0F2130] focus:outline-none focus:border-[#0D5C75]"
+                />
                 <button
                   type="button"
-                  onClick={() => {
-                    setMode('reset');
-                    setError('');
-                    setInfo('');
-                    setPassword('');
-                    setConfirmPassword('');
-                  }}
-                  className="text-[11px] font-medium text-[#0D5C75] hover:underline cursor-pointer"
+                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="w-9 h-9 rounded-xl flex items-center justify-center text-[#6B8196] hover:text-[#0F2130] absolute end-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
                 >
-                  نسيت كلمة المرور؟
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
-              )}
-            </div>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-[#6B8196] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type={showPassword ? 'text' : 'password'}
-                dir="ltr"
-                autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full min-h-[46px] ps-10 pe-11 rounded-2xl border border-[#DCE6F0] bg-white text-sm text-start text-[#0F2130] focus:outline-none focus:border-[#0D5C75]"
-              />
-              <button
-                type="button"
-                aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
-                onClick={() => setShowPassword((prev) => !prev)}
-                className="w-9 h-9 rounded-xl flex items-center justify-center text-[#6B8196] hover:text-[#0F2130] absolute end-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </label>
+              </div>
+            </label>
+          )}
 
-          {(mode === 'signup' || mode === 'reset') && (
+          {mode === 'signup' && (
             <label className="block space-y-1.5">
-              <span className="text-xs font-semibold text-[#0F2130]">
-                {mode === 'reset' ? 'تأكيد كلمة المرور الجديدة' : 'تأكيد كلمة المرور'}
-              </span>
+              <span className="text-xs font-semibold text-[#0F2130]">تأكيد كلمة المرور</span>
               <div className="relative">
                 <Lock className="w-4 h-4 text-[#6B8196] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -366,8 +376,8 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
                     ? 'جاري إنشاء الحساب...'
                     : 'إنشاء الحساب'
                   : busy
-                    ? 'جاري التحديث...'
-                    : 'حفظ كلمة المرور الجديدة'}
+                    ? 'جاري الإرسال...'
+                    : 'إرسال رابط الاستعادة'}
             </span>
           </button>
 

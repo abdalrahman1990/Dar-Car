@@ -32,12 +32,56 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Bootstrapped admin verified via email_verified == true or trusted /admins/{uid} doc
-    function isAdmin() {
+    // Bootstrapped primary super admin verified via email_verified == true or trusted /admins or /staffAccess doc
+    function hasStaffAccess() {
+      return isVerified() && exists(/databases/$(database)/documents/staffAccess/$(request.auth.uid));
+    }
+
+    function isSuperAdmin() {
       return isVerified() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-        || request.auth.token.email == 'aiacount161@gmail.com'
+        || request.auth.token.email.lower() == 'aiacount161@gmail.com'
+        || (
+          hasStaffAccess()
+          && get(/databases/$(database)/documents/staffAccess/$(request.auth.uid)).data.role == 'super_admin'
+        )
       );
+    }
+
+    function isStaffMember() {
+      return isSuperAdmin() || hasStaffAccess();
+    }
+
+    function hasPerm(perm) {
+      return isSuperAdmin()
+        || (
+          hasStaffAccess()
+          && perm in get(/databases/$(database)/documents/staffAccess/$(request.auth.uid)).data.permissions
+        );
+    }
+
+    function isValidPermissionsList(perms) {
+      return perms is list
+        && perms.size() <= 6
+        && perms.hasOnly(['view_overview', 'manage_bookings', 'manage_customers', 'manage_schedule', 'send_alerts', 'manage_roles']);
+    }
+
+    function isValidOptionalRole(data) {
+      return !('role' in data) || data.role in ['customer', 'staff', 'manager', 'super_admin'];
+    }
+
+    function isValidOptionalPermissions(data) {
+      return !('permissions' in data) || isValidPermissionsList(data.permissions);
+    }
+
+    function isValidStaffAccess(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'permissions', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'permissions', 'updatedAt'])
+        && isValidId(data.uid)
+        && isValidString(data.email, 3, 120)
+        && data.role in ['staff', 'manager', 'super_admin']
+        && isValidPermissionsList(data.permissions)
+        && data.updatedAt is timestamp;
     }
 
     function isValidString(val, minLen, maxLen) {
@@ -49,6 +93,15 @@ service cloud.firestore {
     }
 
     // Entity validators (never reference existing() or diff() inside these helpers)
+    function isValidPhone(data) {
+      return !('phone' in data)
+        || (
+          data.phone is string
+          && data.phone.size() <= 20
+          && (data.phone == '' || data.phone.matches('^\\+9639\\d{8}$'))
+        );
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll([
           'uid',
@@ -66,6 +119,9 @@ service cloud.firestore {
           'uid',
           'displayName',
           'email',
+          'phone',
+          'role',
+          'permissions',
           'cardNumber',
           'tier',
           'washCredits',
@@ -77,6 +133,9 @@ service cloud.firestore {
         && isValidId(data.uid)
         && isValidString(data.displayName, 1, 80)
         && isValidString(data.email, 3, 120)
+        && isValidPhone(data)
+        && isValidOptionalRole(data)
+        && isValidOptionalPermissions(data)
         && isValidString(data.cardNumber, 4, 32)
         && data.cardNumber.matches('^[A-Z0-9\\-]+$')
         && data.tier in ['standard', 'silver', 'gold']
@@ -84,6 +143,23 @@ service cloud.firestore {
         && isValidNumber(data.stampCount, 0, 6)
         && isValidNumber(data.totalWashes, 0, 10000)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSlotList(slots) {
+      return slots is list
+        && slots.size() <= 30
+        && (slots.size() == 0 || (slots[0] is string && slots[0].size() >= 1 && slots[0].size() <= 20));
+    }
+
+    function isValidAvailability(data) {
+      return data.keys().hasAll(['allSlots', 'defaultSlots', 'dateOverrides', 'updatedAt'])
+        && data.keys().hasOnly(['allSlots', 'defaultSlots', 'dateOverrides', 'updatedAt'])
+        && isValidSlotList(data.allSlots)
+        && data.allSlots.size() >= 1
+        && isValidSlotList(data.defaultSlots)
+        && data.dateOverrides is map
+        && data.dateOverrides.size() <= 366
         && data.updatedAt is timestamp;
     }
 
@@ -347,10 +423,10 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // /users/{userId} — private PII + wash card balance
+    // /users/{userId} — private PII + wash card balance + display role metadata
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || isStaffMember());
+      allow list: if isStaffMember();
 
       allow create: if isSignedIn()
         && isValidId(userId)
@@ -363,13 +439,21 @@ service cloud.firestore {
           (
             isOwner(userId)
             && incoming().uid == request.auth.uid
-            && incoming().email == request.auth.token.email
+            && incoming().email.lower() == request.auth.token.email.lower()
             && incoming().washCredits == 0
             && incoming().tier == 'standard'
+            && (!('role' in incoming()) || incoming().role == 'customer')
+            && (!('permissions' in incoming()) || incoming().permissions.size() == 0)
           )
           || (
-            isAdmin()
+            isSuperAdmin()
             && incoming().uid == userId
+          )
+          || (
+            hasPerm('manage_customers')
+            && incoming().uid == userId
+            && (!('role' in incoming()) || incoming().role == 'customer')
+            && (!('permissions' in incoming()) || incoming().permissions.size() == 0)
           )
         );
 
@@ -382,8 +466,14 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'washCredits', 'tier', 'updatedAt']))
-          || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          (
+            isSuperAdmin()
+            && userId != request.auth.uid
+            && existing().email.lower() != 'aiacount161@gmail.com'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'washCredits', 'tier', 'role', 'permissions', 'updatedAt'])
+          )
+          || (hasPerm('manage_customers') && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'washCredits', 'tier', 'updatedAt']))
+          || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt']))
           || (
             isOwner(userId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['washCredits', 'tier', 'updatedAt'])
@@ -400,22 +490,44 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+      allow delete: if isSuperAdmin()
+        && isValidId(userId)
+        && userId != request.auth.uid
+        && existing().email.lower() != 'aiacount161@gmail.com';
+    }
+
+    // /staffAccess/{userId} — server-enforced RBAC roles and permissions
+    match /staffAccess/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+
+      allow create, update: if isSuperAdmin()
+        && isValidId(userId)
+        && userId != request.auth.uid
+        && isValidStaffAccess(incoming())
+        && incoming().uid == userId
+        && incoming().email.lower() != 'aiacount161@gmail.com'
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isSuperAdmin()
+        && isValidId(userId)
+        && userId != request.auth.uid
+        && existing().email.lower() != 'aiacount161@gmail.com';
     }
 
     // /vehicles/{vehicleId} — saved cars with size, color, type
     match /vehicles/{vehicleId} {
       allow get: if isSignedIn()
         && isValidId(vehicleId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (existing().ownerId == request.auth.uid || isStaffMember());
 
       allow list: if isSignedIn()
-        && (resource.data.ownerId == request.auth.uid || isAdmin());
+        && (resource.data.ownerId == request.auth.uid || isStaffMember());
 
       allow create: if isSignedIn()
         && isValidId(vehicleId)
         && isValidVehicle(incoming())
-        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && (incoming().ownerId == request.auth.uid || hasPerm('manage_customers'))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -442,17 +554,17 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && isValidId(vehicleId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (existing().ownerId == request.auth.uid || isSuperAdmin());
     }
 
     // /bookings/{bookingId} — scheduled car wash appointments
     match /bookings/{bookingId} {
       allow get: if isSignedIn()
         && isValidId(bookingId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (existing().ownerId == request.auth.uid || isStaffMember());
 
       allow list: if isSignedIn()
-        && (resource.data.ownerId == request.auth.uid || isAdmin());
+        && (resource.data.ownerId == request.auth.uid || isStaffMember());
 
       allow create: if isSignedIn()
         && isValidId(bookingId)
@@ -466,7 +578,8 @@ service cloud.firestore {
             && incoming().status == 'confirmed'
             && getAfter(/databases/$(database)/documents/vehicles/$(incoming().vehicleId)).data.ownerId == request.auth.uid
           )
-          || isAdmin()
+          || isSuperAdmin()
+          || hasPerm('manage_bookings')
         );
 
       allow update: if isSignedIn()
@@ -477,9 +590,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Admin operational updates (status progression, bay rescheduling, notes)
+          // Admin / authorized staff operational updates (status progression, bay rescheduling, notes)
           (
-            isAdmin()
+            hasPerm('manage_bookings')
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'date', 'timeSlot', 'locationAddress', 'notes', 'updatedAt'])
           )
           // Customer actions with terminal state locking
@@ -506,17 +619,17 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(bookingId) && bookingId.matches('^demo_.*$');
+      allow delete: if isSuperAdmin() && isValidId(bookingId) && bookingId.matches('^demo_.*$');
     }
 
     // /cardTransactions/{txId} — append-only wash card ledger
     match /cardTransactions/{txId} {
       allow get: if isSignedIn()
         && isValidId(txId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (existing().ownerId == request.auth.uid || hasPerm('manage_customers'));
 
       allow list: if isSignedIn()
-        && (resource.data.ownerId == request.auth.uid || isAdmin());
+        && (resource.data.ownerId == request.auth.uid || hasPerm('manage_customers'));
 
       allow create: if isSignedIn()
         && isValidId(txId)
@@ -532,17 +645,17 @@ service cloud.firestore {
     match /notifications/{notificationId} {
       allow get: if isSignedIn()
         && isValidId(notificationId)
-        && (existing().recipientId == request.auth.uid || isAdmin());
+        && (existing().recipientId == request.auth.uid || isSuperAdmin());
 
       allow list: if isSignedIn()
-        && (resource.data.recipientId == request.auth.uid || isAdmin());
+        && (resource.data.recipientId == request.auth.uid || isSuperAdmin());
 
       allow create: if isSignedIn()
         && isValidId(notificationId)
         && isValidNotification(incoming())
         && incoming().read == false
         && incoming().createdAt == request.time
-        && (incoming().recipientId == request.auth.uid || isAdmin());
+        && (incoming().recipientId == request.auth.uid || hasPerm('send_alerts') || hasPerm('manage_bookings'));
 
       allow update: if isSignedIn()
         && isValidId(notificationId)
@@ -554,17 +667,17 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && isValidId(notificationId)
-        && (existing().recipientId == request.auth.uid || isAdmin());
+        && (existing().recipientId == request.auth.uid || isSuperAdmin());
     }
 
     // /reviews/{bookingId} — post-wash ratings, comments, and photo attachments
     match /reviews/{bookingId} {
       allow get: if isSignedIn()
         && isValidId(bookingId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (existing().ownerId == request.auth.uid || isStaffMember());
 
       allow list: if isSignedIn()
-        && (resource.data.ownerId == request.auth.uid || isAdmin());
+        && (resource.data.ownerId == request.auth.uid || isStaffMember());
 
       allow create: if isSignedIn()
         && isValidId(bookingId)
@@ -595,7 +708,19 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && isValidId(bookingId)
-        && (existing().ownerId == request.auth.uid || isAdmin());
+        && (existing().ownerId == request.auth.uid || isSuperAdmin());
+    }
+
+    // /settings/availability — admin/manager daily booking schedule
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'availability';
+      allow list: if false;
+      allow create, update: if hasPerm('manage_schedule')
+        && isValidId(settingId)
+        && settingId == 'availability'
+        && isValidAvailability(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
   }
 }

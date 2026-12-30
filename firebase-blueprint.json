@@ -22,7 +22,22 @@
           "format": "email",
           "minLength": 3,
           "maxLength": 120,
-          "description": "Verified account email address."
+          "description": "Account email address."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^(|\\+9639\\d{8})$",
+          "description": "Normalized Syrian mobile number in E.164 format (+9639XXXXXXXX) or empty string."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["customer", "staff", "manager", "super_admin"],
+          "description": "Assigned access role controlling Admin Dashboard permissions."
+        },
+        "permissions": {
+          "type": "array",
+          "description": "Explicit granular Admin Dashboard permission keys granted to this user (max 6 items)."
         },
         "cardNumber": {
           "type": "string",
@@ -473,12 +488,77 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AvailabilitySettings": {
+      "title": "AvailabilitySettings",
+      "description": "Admin-managed daily available appointment slots and per-date overrides.",
+      "type": "object",
+      "properties": {
+        "allSlots": {
+          "type": "array",
+          "description": "Catalog of selectable time slot labels (max 30 items)."
+        },
+        "defaultSlots": {
+          "type": "array",
+          "description": "Default enabled daily slots (max 30 items)."
+        },
+        "dateOverrides": {
+          "type": "object",
+          "description": "Map of YYYY-MM-DD dates to custom enabled time slot arrays."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last schedule update."
+        }
+      },
+      "required": ["allSlots", "defaultSlots", "dateOverrides", "updatedAt"]
+    },
+    "StaffAccess": {
+      "title": "StaffAccess",
+      "description": "Server-enforced RBAC record granting admin dashboard roles and granular permissions to a specific user UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Target user email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["staff", "manager", "super_admin"],
+          "description": "Elevated staff role."
+        },
+        "permissions": {
+          "type": "array",
+          "description": "Granted Admin Dashboard permission keys (max 6 items)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when access was last updated."
+        }
+      },
+      "required": ["uid", "email", "role", "permissions", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile and digital wash card balance keyed by Firebase Auth UID."
+    },
+    "/staffAccess/{userId}": {
+      "schema": { "$ref": "#/entities/StaffAccess" },
+      "description": "RBAC permission records granting staff, manager, or super_admin capabilities."
     },
     "/vehicles/{vehicleId}": {
       "schema": { "$ref": "#/entities/Vehicle" },
@@ -499,6 +579,10 @@
     "/reviews/{bookingId}": {
       "schema": { "$ref": "#/entities/WashReview" },
       "description": "Post-wash star ratings, comments, and photo review attachments (one document per completed booking)."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AvailabilitySettings" },
+      "description": "Publicly readable booking availability schedule managed exclusively by admins."
     }
   }
 }

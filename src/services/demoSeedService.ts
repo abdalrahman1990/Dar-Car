@@ -1,4 +1,13 @@
-import { mutateStore, nowSerializedTimestamp } from '../lib/localStore.ts';
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import type {
   BookingStatus,
   CarSnapshot,
@@ -484,26 +493,36 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
   const vehicles = buildDemoVehicles(adminUid);
   const bookings = buildDemoBookings(adminUid, vehicles);
   const notifs = buildDemoNotifications(adminUid);
-  const now = nowSerializedTimestamp();
 
-  return mutateStore((db) => {
+  try {
+    const [uSnap, vSnap, bSnap, nSnap] = await Promise.all([
+      getDocs(query(collection(db, 'users'), limit(100))),
+      getDocs(query(collection(db, 'vehicles'), limit(100))),
+      getDocs(query(collection(db, 'bookings'), limit(100))),
+      getDocs(query(collection(db, 'notifications'), limit(100))),
+    ]);
+
+    const existingUsers = new Map(uSnap.docs.map((d) => [d.id, d.data()]));
+    const existingVehicles = new Set(vSnap.docs.map((d) => d.id));
+    const existingBookings = new Set(bSnap.docs.map((d) => d.id));
+    const existingNotifs = new Set(nSnap.docs.map((d) => d.id));
+
+    const batch = writeBatch(db);
     let addedCount = 0;
 
     for (const u of DEMO_USERS) {
-      if (db.users[u.id]) {
-        if (!db.users[u.id].phone) {
-          db.users[u.id] = {
-            ...db.users[u.id],
-            displayName: u.displayName,
-            email: u.email,
+      const prev = existingUsers.get(u.id);
+      if (prev) {
+        if (!prev.phone) {
+          batch.update(doc(db, 'users', u.id), {
             phone: u.phone,
-            updatedAt: now,
-          };
+            updatedAt: serverTimestamp(),
+          });
           addedCount += 1;
         }
         continue;
       }
-      db.users[u.id] = {
+      batch.set(doc(db, 'users', u.id), {
         uid: u.id,
         displayName: u.displayName,
         email: u.email,
@@ -513,15 +532,15 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
         washCredits: u.washCredits,
         stampCount: 0,
         totalWashes: 0,
-        createdAt: now,
-        updatedAt: now,
-      };
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       addedCount += 1;
     }
 
     for (const v of vehicles) {
-      if (db.vehicles[v.id]) continue;
-      db.vehicles[v.id] = {
+      if (existingVehicles.has(v.id)) continue;
+      batch.set(doc(db, 'vehicles', v.id), {
         ownerId: v.ownerId,
         nickname: v.nickname,
         makeModel: v.makeModel,
@@ -533,15 +552,15 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
         year: v.year,
         notes: v.notes,
         isDefault: v.isDefault,
-        createdAt: now,
-        updatedAt: now,
-      };
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       addedCount += 1;
     }
 
     for (const b of bookings) {
-      if (db.bookings[b.id]) continue;
-      db.bookings[b.id] = {
+      if (existingBookings.has(b.id)) continue;
+      batch.set(doc(db, 'bookings', b.id), {
         ownerId: b.ownerId,
         vehicleId: b.vehicleId,
         confirmationCode: b.confirmationCode,
@@ -561,59 +580,77 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
         paymentMethod: b.paymentMethod,
         status: b.status,
         notes: b.notes,
-        createdAt: now,
-        updatedAt: now,
-      };
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       addedCount += 1;
     }
 
     for (const n of notifs) {
-      if (db.notifications[n.id]) continue;
-      db.notifications[n.id] = {
+      if (existingNotifs.has(n.id)) continue;
+      batch.set(doc(db, 'notifications', n.id), {
         recipientId: n.recipientId,
         title: n.title,
         body: n.body,
         category: n.category,
         bookingId: n.bookingId,
         read: false,
-        createdAt: now,
-      };
+        createdAt: serverTimestamp(),
+      });
       addedCount += 1;
     }
 
+    if (addedCount > 0) {
+      await batch.commit();
+    }
     return { addedCount };
-  });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'demo_seed');
+  }
 }
 
 export async function clearDemoData(adminUid: string): Promise<{ removedCount: number }> {
-  return mutateStore((db) => {
+  try {
+    const [bSnap, vSnap, uSnap, nSnap] = await Promise.all([
+      getDocs(query(collection(db, 'bookings'), limit(150))),
+      getDocs(query(collection(db, 'vehicles'), limit(150))),
+      getDocs(query(collection(db, 'users'), limit(150))),
+      getDocs(query(collection(db, 'notifications'), limit(150))),
+    ]);
+
+    const batch = writeBatch(db);
     let removedCount = 0;
 
-    for (const id of Object.keys(db.bookings)) {
-      if (id.startsWith('demo_')) {
-        delete db.bookings[id];
+    for (const d of bSnap.docs) {
+      if (d.id.startsWith('demo_')) {
+        batch.delete(d.ref);
         removedCount += 1;
       }
     }
-    for (const id of Object.keys(db.vehicles)) {
-      if (id.startsWith('demo_')) {
-        delete db.vehicles[id];
+    for (const d of vSnap.docs) {
+      if (d.id.startsWith('demo_')) {
+        batch.delete(d.ref);
         removedCount += 1;
       }
     }
-    for (const id of Object.keys(db.users)) {
-      if (id.startsWith('demo_') && id !== adminUid) {
-        delete db.users[id];
+    for (const d of uSnap.docs) {
+      if (d.id.startsWith('demo_') && d.id !== adminUid) {
+        batch.delete(d.ref);
         removedCount += 1;
       }
     }
-    for (const id of Object.keys(db.notifications)) {
-      if (id.startsWith('demo_')) {
-        delete db.notifications[id];
+    for (const d of nSnap.docs) {
+      if (d.id.startsWith('demo_')) {
+        batch.delete(d.ref);
         removedCount += 1;
       }
     }
 
+    if (removedCount > 0) {
+      await batch.commit();
+    }
     return { removedCount };
-  });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'demo_clear');
+  }
 }
