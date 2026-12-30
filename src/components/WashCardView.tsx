@@ -1,5 +1,4 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
-import type { User } from 'firebase/auth';
 import { Check, ChevronLeft, ChevronRight, RotateCw } from 'lucide-react';
 import {
   BRAND_LOGO_URL,
@@ -10,12 +9,12 @@ import {
   WASH_CARD_IMAGE_URL,
   type CreditPack,
 } from '../lib/catalog.ts';
-import type { CardTransaction, UserProfile, Vehicle } from '../types/models.ts';
+import type { AppUser, CardTransaction, UserProfile, Vehicle } from '../types/models.ts';
 import { AnimatedCounter } from './AnimatedCounter.tsx';
 import { ClayIcon } from './ClayIcon.tsx';
 
 interface WashCardViewProps {
-  user: User | null;
+  user: AppUser | null;
   profile: UserProfile | null;
   vehicles: Vehicle[];
   transactions: CardTransaction[];

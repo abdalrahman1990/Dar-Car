@@ -1,13 +1,12 @@
 import { useState } from 'react';
-import type { User } from 'firebase/auth';
 import { Plus, Star, Trash2 } from 'lucide-react';
 import { getSizeOption, getTypeOption } from '../lib/catalog.ts';
-import type { Vehicle } from '../types/models.ts';
+import type { AppUser, Vehicle } from '../types/models.ts';
 import { CarSilhouette } from './CarSilhouette.tsx';
 import { ClayIcon } from './ClayIcon.tsx';
 
 interface GarageViewProps {
-  user: User | null;
+  user: AppUser | null;
   vehicles: Vehicle[];
   loading: boolean;
   onSignIn: () => void;

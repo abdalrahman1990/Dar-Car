@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
 import { Check, Pencil, Star, X } from 'lucide-react';
 import { ClayIcon } from './ClayIcon.tsx';
+import { DateTimePicker } from './DateTimePicker.tsx';
 import { WashReviewModal } from './WashReviewModal.tsx';
 import {
   buildUpcomingDates,
@@ -9,13 +9,21 @@ import {
   formatUsd,
   getSizeOption,
   getTypeOption,
-  TIME_SLOTS,
 } from '../lib/catalog.ts';
-import type { Booking, BookingStatus, WashReview, WashReviewInput } from '../types/models.ts';
+import { getAvailableSlotsForDate } from '../services/washService.ts';
+import type {
+  AppUser,
+  AvailabilitySettings,
+  Booking,
+  BookingStatus,
+  WashReview,
+  WashReviewInput,
+} from '../types/models.ts';
 
 interface BookingsViewProps {
-  user: User | null;
+  user: AppUser | null;
   bookings: Booking[];
+  availability: AvailabilitySettings;
   loading: boolean;
   onSignIn: () => void;
   onGoToBook: () => void;
@@ -51,6 +59,7 @@ function statusLabel(status: BookingStatus): string {
 export function BookingsView({
   user,
   bookings,
+  availability,
   loading,
   onSignIn,
   onGoToBook,
@@ -94,13 +103,27 @@ export function BookingsView({
   const openReschedule = (b: Booking) => {
     setRescheduleTarget(b);
     setNextDate(b.date);
-    setNextTime(b.timeSlot);
+    const daySlots = getAvailableSlotsForDate(availability, b.date);
+    setNextTime(daySlots.includes(b.timeSlot) ? b.timeSlot : (daySlots[0] ?? ''));
     setNextAddress(b.locationAddress);
     setNextNotes(b.notes);
   };
 
+  const rescheduleSlots = useMemo(
+    () => (nextDate ? getAvailableSlotsForDate(availability, nextDate) : []),
+    [availability, nextDate],
+  );
+
+  const handleSelectRescheduleDate = (isoDate: string) => {
+    setNextDate(isoDate);
+    const daySlots = getAvailableSlotsForDate(availability, isoDate);
+    if (!daySlots.includes(nextTime)) {
+      setNextTime(daySlots[0] ?? '');
+    }
+  };
+
   const handleSaveReschedule = async () => {
-    if (!rescheduleTarget) return;
+    if (!rescheduleTarget || !nextTime || !rescheduleSlots.includes(nextTime)) return;
     setSaving(true);
     try {
       await onReschedule(rescheduleTarget.id, nextDate, nextTime, nextAddress, nextNotes);
@@ -416,9 +439,15 @@ export function BookingsView({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full lg:max-w-lg clay-card rounded-t-[30px] lg:rounded-[30px] p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+          <div
+            data-booking-theme={rescheduleTarget.packageId}
+            className="w-full lg:max-w-lg theme-summary-surface rounded-t-[30px] lg:rounded-[30px] p-6 space-y-5 max-h-[90vh] overflow-y-auto animate-booking-in"
+          >
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-[#0F2130]">إعادة جدولة الموعد</h2>
+              <div>
+                <h2 className="text-lg font-semibold text-[#0F2130]">إعادة جدولة الموعد</h2>
+                <p className="text-xs text-[#4B6175] mt-0.5">{rescheduleTarget.packageName}</p>
+              </div>
               <button
                 type="button"
                 aria-label="إغلاق نافذة إعادة الجدولة"
@@ -429,45 +458,19 @@ export function BookingsView({
               </button>
             </div>
 
-            <div>
-              <p className="text-sm font-medium text-[#0F2130] mb-2">التاريخ الجديد</p>
-              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
-                {upcomingDates.map((d) => {
-                  const active = nextDate === d.iso;
-                  return (
-                    <button
-                      key={d.iso}
-                      type="button"
-                      onClick={() => setNextDate(d.iso)}
-                      className={`min-w-[68px] min-h-[62px] rounded-2xl flex flex-col items-center justify-center shrink-0 cursor-pointer ${
-                        active ? 'clay-btn-primary text-white' : 'clay-card-sm text-[#0F2130]'
-                      }`}
-                    >
-                      <span className="text-[11px]">{d.dayShort}</span>
-                      <span className="text-base font-bold tabular-nums">{d.dayNum}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <p className="text-sm font-medium text-[#0F2130] mb-2">الوقت الجديد</p>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {TIME_SLOTS.map((slot) => (
-                  <button
-                    key={slot}
-                    type="button"
-                    onClick={() => setNextTime(slot)}
-                    className={`min-h-[42px] px-2.5 rounded-xl text-xs font-medium tabular-nums cursor-pointer ${
-                      nextTime === slot ? 'clay-card-active text-[#0D5C75]' : 'clay-btn-soft text-[#0F2130]'
-                    }`}
-                  >
-                    {slot}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <DateTimePicker
+              dates={upcomingDates}
+              availability={availability}
+              selectedDate={nextDate}
+              selectedTime={nextTime}
+              onSelectDate={handleSelectRescheduleDate}
+              onSelectTime={setNextTime}
+              dateHeading="التاريخ الجديد"
+              timeHeading="الوقت الجديد"
+              emptyMessage="لا توجد أوقات متاحة في هذا اليوم. اختر يوماً آخر."
+              durationMinutes={rescheduleTarget.durationMinutes}
+              compact
+            />
 
             <label className="block">
               <span className="block text-sm font-medium text-[#0F2130] mb-1.5">الموقع</span>
@@ -499,9 +502,9 @@ export function BookingsView({
               </button>
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || rescheduleSlots.length === 0 || !nextTime}
                 onClick={handleSaveReschedule}
-                className="flex-1 min-h-[48px] rounded-2xl clay-btn-primary text-sm font-semibold cursor-pointer"
+                className="flex-1 min-h-[48px] rounded-2xl theme-btn-primary text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
                 {saving ? 'جاري الحفظ...' : 'حفظ الموعد الجديد'}
               </button>

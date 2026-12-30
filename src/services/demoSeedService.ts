@@ -1,13 +1,4 @@
-import {
-  collection,
-  doc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  writeBatch,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { mutateStore, nowSerializedTimestamp } from '../lib/localStore.ts';
 import type {
   BookingStatus,
   CarSnapshot,
@@ -33,6 +24,7 @@ interface SeedUser {
   id: string;
   displayName: string;
   email: string;
+  phone: string;
   cardNumber: string;
   tier: UserProfile['tier'];
   washCredits: number;
@@ -88,40 +80,45 @@ interface SeedNotif {
 const DEMO_USERS: SeedUser[] = [
   {
     id: 'demo_usr_1',
-    displayName: 'خالد المنصور',
-    email: 'khalid.mansour@example.com',
+    displayName: 'خالد الشامي',
+    email: 'khalid.shami@example.com',
+    phone: '+963933482109',
     cardNumber: 'LC-4821-1094',
     tier: 'gold',
     washCredits: 8,
   },
   {
     id: 'demo_usr_2',
-    displayName: 'سارة العتيبي',
-    email: 'sara.otaibi@example.com',
+    displayName: 'سارة الحمصي',
+    email: 'sara.homsi@example.com',
+    phone: '+963944319064',
     cardNumber: 'LC-3190-6427',
     tier: 'silver',
     washCredits: 4,
   },
   {
     id: 'demo_usr_3',
-    displayName: 'فيصل الحربي',
-    email: 'faisal.harbi@example.com',
+    displayName: 'فيصل الحلبي',
+    email: 'faisal.halabi@example.com',
+    phone: '+963955774523',
     cardNumber: 'LC-7745-2381',
     tier: 'gold',
     washCredits: 11,
   },
   {
     id: 'demo_usr_4',
-    displayName: 'نورة القحطاني',
-    email: 'noura.qahtani@example.com',
+    displayName: 'نور اللاذقاني',
+    email: 'noor.latakani@example.com',
+    phone: '+963966556288',
     cardNumber: 'LC-5562-8810',
     tier: 'standard',
     washCredits: 2,
   },
   {
     id: 'demo_usr_5',
-    displayName: 'عمر الدوسري',
-    email: 'omar.dosari@example.com',
+    displayName: 'عمر الدمشقي',
+    email: 'omar.dimashqi@example.com',
+    phone: '+963988903441',
     cardNumber: 'LC-9034-4156',
     tier: 'silver',
     washCredits: 5,
@@ -139,7 +136,7 @@ function buildDemoVehicles(adminUid: string): SeedVehicle[] {
       size: 'midsize',
       color: 'أبيض لؤلؤي',
       colorHex: '#F3F4F6',
-      plateNumber: 'KSA 4821',
+      plateNumber: 'DAM 4821',
       year: 2024,
       notes: 'بدون معطر داخلي، التركيز على الجنوط',
       isDefault: true,
@@ -153,7 +150,7 @@ function buildDemoVehicles(adminUid: string): SeedVehicle[] {
       size: 'full',
       color: 'أزرق ليلي',
       colorHex: '#1F3A5F',
-      plateNumber: 'SRB 9024',
+      plateNumber: 'HMS 9024',
       year: 2023,
       notes: 'عناية لطيفة بالمقاعد الجلدية البيج',
       isDefault: true,
@@ -161,27 +158,27 @@ function buildDemoVehicles(adminUid: string): SeedVehicle[] {
     {
       id: 'demo_veh_3',
       ownerId: 'demo_usr_3',
-      nickname: 'رابتور البر',
+      nickname: 'فورد حلب',
       makeModel: 'فورد F-150',
       vehicleType: 'truck',
       size: 'xl',
       color: 'رمادي صخري',
       colorHex: '#5E6875',
-      plateNumber: 'FSL 7712',
+      plateNumber: 'ALP 7712',
       year: 2022,
-      notes: 'إزالة أتربة الصحراء من أسفل الهيكل',
+      notes: 'إزالة الغبار من أسفل الهيكل',
       isDefault: true,
     },
     {
       id: 'demo_veh_4',
       ownerId: 'demo_usr_4',
-      nickname: 'ميني سيتي',
+      nickname: 'ميني الساحل',
       makeModel: 'ميني كوبر',
       vehicleType: 'hatchback',
       size: 'compact',
       color: 'أحمر قرمزي',
       colorHex: '#8E2932',
-      plateNumber: 'NRQ 3305',
+      plateNumber: 'LAT 3305',
       year: 2024,
       notes: '',
       isDefault: true,
@@ -195,7 +192,7 @@ function buildDemoVehicles(adminUid: string): SeedVehicle[] {
       size: 'compact',
       color: 'أسود لامع',
       colorHex: '#1B2028',
-      plateNumber: 'OMR 5510',
+      plateNumber: 'DAM 5510',
       year: 2025,
       notes: 'حساسية من المناشف الخشنة، ألياف دقيقة فقط',
       isDefault: true,
@@ -209,7 +206,7 @@ function buildDemoVehicles(adminUid: string): SeedVehicle[] {
       size: 'xl',
       color: 'رملي دافئ',
       colorHex: '#B9A68B',
-      plateNumber: 'KSA 8801',
+      plateNumber: 'DAM 8801',
       year: 2023,
       notes: 'تنظيف الصندوق الخلفي',
       isDefault: false,
@@ -223,7 +220,7 @@ function buildDemoVehicles(adminUid: string): SeedVehicle[] {
       size: 'full',
       color: 'تيل بحري',
       colorHex: '#0D5C75',
-      plateNumber: 'LST 1001',
+      plateNumber: 'SYR 1001',
       year: 2025,
       notes: 'بيانات تجريبية للمعاينة السريعة',
       isDefault: true,
@@ -263,7 +260,7 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       packageName: 'غسيل يدوي فاخر',
       addons: ['wheel_wax'],
       locationType: 'studio',
-      locationAddress: 'فرع الواجهة البحرية · 420 شارع بييرفيو، المسارات 1–4',
+      locationAddress: 'فرع دمشق – المزة · أوتوستراد المزة، قرب دوار الجمارك',
       date: isoOffset(0),
       timeSlot: '10:00 ص',
       durationMinutes: 60,
@@ -285,7 +282,7 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       packageName: 'درع اللمعان السيراميكي',
       addons: [],
       locationType: 'studio',
-      locationAddress: 'فرع وسط المدينة · 885 شارع ميرسر، الدور P1',
+      locationAddress: 'فرع دمشق – المالكي · شارع عدنان المالكي، المسارات 1–4',
       date: isoOffset(0),
       timeSlot: '12:30 م',
       durationMinutes: 160,
@@ -307,7 +304,7 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       packageName: 'تلميع داخلي وخارجي شامل',
       addons: ['engine_bay'],
       locationType: 'mobile',
-      locationAddress: 'حي النرجس، شارع الملك سلمان، فيلا 14',
+      locationAddress: 'حلب، حي الشهباء الجديدة، الشارع الرئيسي، بناء 14',
       date: isoOffset(1),
       timeSlot: '09:00 ص',
       durationMinutes: 130,
@@ -329,7 +326,7 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       packageName: 'غسيل سريع',
       addons: [],
       locationType: 'studio',
-      locationAddress: 'فرع الحي الغربي · 1910 طريق الأرز، الجناح B',
+      locationAddress: 'فرع حلب – الشهباء · حي الشهباء الجديدة، الشارع الرئيسي',
       date: isoOffset(-1),
       timeSlot: '02:30 م',
       durationMinutes: 25,
@@ -351,7 +348,7 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       packageName: 'درع اللمعان السيراميكي',
       addons: ['headlight'],
       locationType: 'studio',
-      locationAddress: 'فرع الواجهة البحرية · 420 شارع بييرفيو، المسارات 1–4',
+      locationAddress: 'فرع دمشق – المزة · أوتوستراد المزة، قرب دوار الجمارك',
       date: isoOffset(-2),
       timeSlot: '11:00 ص',
       durationMinutes: 185,
@@ -373,7 +370,7 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       packageName: 'غسيل يدوي فاخر',
       addons: ['odor_reset'],
       locationType: 'mobile',
-      locationAddress: 'حي الياسمين، طريق أنس بن مالك، مبنى 9',
+      locationAddress: 'دمشق، مشروع دمر، الجزيرة 9، بناء 12',
       date: isoOffset(-3),
       timeSlot: '03:30 م',
       durationMinutes: 75,
@@ -395,7 +392,7 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       packageName: 'غسيل سريع',
       addons: [],
       locationType: 'studio',
-      locationAddress: 'فرع وسط المدينة · 885 شارع ميرسر، الدور P1',
+      locationAddress: 'فرع دمشق – المالكي · شارع عدنان المالكي، المسارات 1–4',
       date: isoOffset(-4),
       timeSlot: '05:30 م',
       durationMinutes: 25,
@@ -417,7 +414,7 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       packageName: 'غسيل يدوي فاخر',
       addons: ['wheel_wax'],
       locationType: 'studio',
-      locationAddress: 'فرع الواجهة البحرية · 420 شارع بييرفيو، المسارات 1–4',
+      locationAddress: 'فرع دمشق – المزة · أوتوستراد المزة، قرب دوار الجمارك',
       date: isoOffset(1),
       timeSlot: '10:00 ص',
       durationMinutes: 60,
@@ -439,7 +436,7 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       packageName: 'تلميع داخلي وخارجي شامل',
       addons: [],
       locationType: 'studio',
-      locationAddress: 'فرع وسط المدينة · 885 شارع ميرسر، الدور P1',
+      locationAddress: 'فرع دمشق – المالكي · شارع عدنان المالكي، المسارات 1–4',
       date: isoOffset(-2),
       timeSlot: '01:30 م',
       durationMinutes: 110,
@@ -460,7 +457,7 @@ function buildDemoNotifications(adminUid: string): SeedNotif[] {
       id: 'demo_ntf_1',
       recipientId: adminUid,
       title: 'تم تأكيد الحجز التجريبي · LST-ADM01',
-      body: 'غسيل يدوي فاخر لسيارة بي إم دبليو X5 (تيل بحري) في فرع الواجهة البحرية.',
+      body: 'غسيل يدوي فاخر لسيارة بي إم دبليو X5 (تيل بحري) في فرع دمشق – المزة.',
       category: 'booking',
       bookingId: 'demo_bkg_admin_1',
     },
@@ -468,7 +465,7 @@ function buildDemoNotifications(adminUid: string): SeedNotif[] {
       id: 'demo_ntf_2',
       recipientId: adminUid,
       title: 'سيارتك جاهزة للاستلام',
-      body: 'انتهى التلميع الداخلي والخارجي الشامل لسيارتك بي إم دبليو X5 (LST 1001).',
+      body: 'انتهى التلميع الداخلي والخارجي الشامل لسيارتك بي إم دبليو X5 (SYR 1001).',
       category: 'status',
       bookingId: 'demo_bkg_admin_2',
     },
@@ -487,43 +484,44 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
   const vehicles = buildDemoVehicles(adminUid);
   const bookings = buildDemoBookings(adminUid, vehicles);
   const notifs = buildDemoNotifications(adminUid);
+  const now = nowSerializedTimestamp();
 
-  try {
-    const [existingUsers, existingVehicles, existingBookings, existingNotifs] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(150))),
-      getDocs(query(collection(db, 'vehicles'), limit(200))),
-      getDocs(query(collection(db, 'bookings'), limit(200))),
-      getDocs(query(collection(db, 'notifications'), limit(200))),
-    ]);
-
-    const userIds = new Set(existingUsers.docs.map((d) => d.id));
-    const vehicleIds = new Set(existingVehicles.docs.map((d) => d.id));
-    const bookingIds = new Set(existingBookings.docs.map((d) => d.id));
-    const notifIds = new Set(existingNotifs.docs.map((d) => d.id));
-
-    const batch = writeBatch(db);
+  return mutateStore((db) => {
     let addedCount = 0;
 
     for (const u of DEMO_USERS) {
-      if (userIds.has(u.id)) continue;
-      batch.set(doc(db, 'users', u.id), {
+      if (db.users[u.id]) {
+        if (!db.users[u.id].phone) {
+          db.users[u.id] = {
+            ...db.users[u.id],
+            displayName: u.displayName,
+            email: u.email,
+            phone: u.phone,
+            updatedAt: now,
+          };
+          addedCount += 1;
+        }
+        continue;
+      }
+      db.users[u.id] = {
         uid: u.id,
         displayName: u.displayName,
         email: u.email,
+        phone: u.phone,
         cardNumber: u.cardNumber,
         tier: u.tier,
         washCredits: u.washCredits,
         stampCount: 0,
         totalWashes: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+        createdAt: now,
+        updatedAt: now,
+      };
       addedCount += 1;
     }
 
     for (const v of vehicles) {
-      if (vehicleIds.has(v.id)) continue;
-      batch.set(doc(db, 'vehicles', v.id), {
+      if (db.vehicles[v.id]) continue;
+      db.vehicles[v.id] = {
         ownerId: v.ownerId,
         nickname: v.nickname,
         makeModel: v.makeModel,
@@ -535,15 +533,15 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
         year: v.year,
         notes: v.notes,
         isDefault: v.isDefault,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+        createdAt: now,
+        updatedAt: now,
+      };
       addedCount += 1;
     }
 
     for (const b of bookings) {
-      if (bookingIds.has(b.id)) continue;
-      batch.set(doc(db, 'bookings', b.id), {
+      if (db.bookings[b.id]) continue;
+      db.bookings[b.id] = {
         ownerId: b.ownerId,
         vehicleId: b.vehicleId,
         confirmationCode: b.confirmationCode,
@@ -563,77 +561,59 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
         paymentMethod: b.paymentMethod,
         status: b.status,
         notes: b.notes,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+        createdAt: now,
+        updatedAt: now,
+      };
       addedCount += 1;
     }
 
     for (const n of notifs) {
-      if (notifIds.has(n.id)) continue;
-      batch.set(doc(db, 'notifications', n.id), {
+      if (db.notifications[n.id]) continue;
+      db.notifications[n.id] = {
         recipientId: n.recipientId,
         title: n.title,
         body: n.body,
         category: n.category,
         bookingId: n.bookingId,
         read: false,
-        createdAt: serverTimestamp(),
-      });
+        createdAt: now,
+      };
       addedCount += 1;
     }
 
-    if (addedCount > 0) {
-      await batch.commit();
-    }
     return { addedCount };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'demo_seed');
-  }
+  });
 }
 
 export async function clearDemoData(adminUid: string): Promise<{ removedCount: number }> {
-  try {
-    const [existingUsers, existingVehicles, existingBookings, existingNotifs] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(150))),
-      getDocs(query(collection(db, 'vehicles'), limit(200))),
-      getDocs(query(collection(db, 'bookings'), limit(200))),
-      getDocs(query(collection(db, 'notifications'), limit(200))),
-    ]);
-
-    const batch = writeBatch(db);
+  return mutateStore((db) => {
     let removedCount = 0;
 
-    for (const d of existingBookings.docs) {
-      if (d.id.startsWith('demo_')) {
-        batch.delete(doc(db, 'bookings', d.id));
+    for (const id of Object.keys(db.bookings)) {
+      if (id.startsWith('demo_')) {
+        delete db.bookings[id];
         removedCount += 1;
       }
     }
-    for (const d of existingVehicles.docs) {
-      if (d.id.startsWith('demo_')) {
-        batch.delete(doc(db, 'vehicles', d.id));
+    for (const id of Object.keys(db.vehicles)) {
+      if (id.startsWith('demo_')) {
+        delete db.vehicles[id];
         removedCount += 1;
       }
     }
-    for (const d of existingUsers.docs) {
-      if (d.id.startsWith('demo_') && d.id !== adminUid) {
-        batch.delete(doc(db, 'users', d.id));
+    for (const id of Object.keys(db.users)) {
+      if (id.startsWith('demo_') && id !== adminUid) {
+        delete db.users[id];
         removedCount += 1;
       }
     }
-    for (const d of existingNotifs.docs) {
-      if (d.id.startsWith('demo_')) {
-        batch.delete(doc(db, 'notifications', d.id));
+    for (const id of Object.keys(db.notifications)) {
+      if (id.startsWith('demo_')) {
+        delete db.notifications[id];
         removedCount += 1;
       }
     }
 
-    if (removedCount > 0) {
-      await batch.commit();
-    }
     return { removedCount };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, 'demo_seed');
-  }
+  });
 }

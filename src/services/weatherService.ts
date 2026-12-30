@@ -11,11 +11,12 @@ export interface WeatherPresetLocation {
 }
 
 export const WEATHER_PRESET_LOCATIONS: WeatherPresetLocation[] = [
-  { id: 'riyadh', label: 'الرياض، السعودية', latitude: 24.7136, longitude: 46.6753 },
-  { id: 'dubai', label: 'دبي، الإمارات', latitude: 25.2048, longitude: 55.2708 },
-  { id: 'jeddah', label: 'جدة، السعودية', latitude: 21.4858, longitude: 39.1925 },
-  { id: 'cairo', label: 'القاهرة، مصر', latitude: 30.0444, longitude: 31.2357 },
-  { id: 'sf', label: 'سان فرانسيسكو', latitude: 37.7749, longitude: -122.4194 },
+  { id: 'damascus', label: 'دمشق، سوريا', latitude: 33.5138, longitude: 36.2765 },
+  { id: 'aleppo', label: 'حلب، سوريا', latitude: 36.2021, longitude: 37.1343 },
+  { id: 'homs', label: 'حمص، سوريا', latitude: 34.7324, longitude: 36.7137 },
+  { id: 'latakia', label: 'اللاذقية، سوريا', latitude: 35.5317, longitude: 35.7918 },
+  { id: 'hama', label: 'حماة، سوريا', latitude: 35.1318, longitude: 36.7578 },
+  { id: 'tartus', label: 'طرطوس، سوريا', latitude: 34.889, longitude: 35.8866 },
 ];
 
 export interface ForecastDaySummary {

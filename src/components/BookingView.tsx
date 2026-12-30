@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import { Check, ChevronLeft, MapPin, Plus } from 'lucide-react';
 import {
   BLUEPRINT_LIMITS,
@@ -12,13 +11,16 @@ import {
   PAINT_COLORS,
   sanitizePlate,
   STUDIO_LOCATIONS,
-  TIME_SLOTS,
   VEHICLE_SIZES,
   VEHICLE_TYPES,
   WASH_ADDONS,
   WASH_PACKAGES,
 } from '../lib/catalog.ts';
+import { getBookingTheme } from '../lib/bookingThemes.ts';
+import { getAvailableSlotsForDate } from '../services/washService.ts';
 import type {
+  AppUser,
+  AvailabilitySettings,
   LocationType,
   PackageId,
   PaymentMethod,
@@ -31,13 +33,15 @@ import type {
 import { BeforeAfterShowcase } from './BeforeAfterShowcase.tsx';
 import { CarSilhouette } from './CarSilhouette.tsx';
 import { ClayIcon } from './ClayIcon.tsx';
+import { DateTimePicker } from './DateTimePicker.tsx';
 import { HeroBannerSlider } from './HeroBannerSlider.tsx';
 import { WashWeatherWidget } from './WashWeatherWidget.tsx';
 
 interface BookingViewProps {
-  user: User | null;
+  user: AppUser | null;
   profile: UserProfile | null;
   vehicles: Vehicle[];
+  availability: AvailabilitySettings;
   preselectedVehicleId?: string | null;
   onClearPreselect?: () => void;
   onSignIn: () => void;
@@ -74,6 +78,7 @@ export function BookingView({
   user,
   profile,
   vehicles,
+  availability,
   preselectedVehicleId,
   onClearPreselect,
   onSignIn,
@@ -93,12 +98,27 @@ export function BookingView({
   const [studioId, setStudioId] = useState<string>(STUDIO_LOCATIONS[0].id);
   const [mobileAddress, setMobileAddress] = useState<string>('');
   const [date, setDate] = useState<string>(upcomingDates[0].iso);
-  const [timeSlot, setTimeSlot] = useState<string>(TIME_SLOTS[2]);
+  const availableSlots = useMemo(
+    () => getAvailableSlotsForDate(availability, date),
+    [availability, date],
+  );
+  const [timeSlot, setTimeSlot] = useState<string>(() => {
+    const initial = getAvailableSlotsForDate(availability, upcomingDates[0].iso);
+    return initial[0] ?? '';
+  });
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('card_at_bay');
   const [notes, setNotes] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [confirmedCode, setConfirmedCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (availableSlots.length === 0) {
+      if (timeSlot !== '') setTimeSlot('');
+    } else if (!availableSlots.includes(timeSlot)) {
+      setTimeSlot(availableSlots[0]);
+    }
+  }, [availableSlots, timeSlot]);
 
   useEffect(() => {
     if (preselectedVehicleId && vehicles.some((v) => v.id === preselectedVehicleId)) {
@@ -142,6 +162,7 @@ export function BookingView({
   }, [carMode, vehicles, selectedVehicleId, inlineCar]);
 
   const selectedPkg = getPackageOption(packageId);
+  const activeTheme = getBookingTheme(packageId);
   const sizeInfo = getSizeOption(activeVehicle.size);
   const typeInfo = getTypeOption(activeVehicle.vehicleType);
 
@@ -200,6 +221,10 @@ export function BookingView({
       setError('أدخل عنوان المنزل أو موقف السيارة لخدمة الغسيل المتنقل.');
       return;
     }
+    if (availableSlots.length === 0 || !timeSlot || !availableSlots.includes(timeSlot)) {
+      setError('لا توجد أوقات متاحة في اليوم المحدد. يرجى اختيار يوم آخر.');
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -234,8 +259,8 @@ export function BookingView({
 
   if (confirmedCode) {
     return (
-      <section className="max-w-xl mx-auto px-4 lg:px-6 py-12">
-        <div className="clay-card rounded-[32px] p-6 sm:p-8 text-center">
+      <section className="max-w-xl mx-auto px-4 lg:px-6 py-12" data-booking-theme={packageId}>
+        <div className="theme-summary-surface rounded-[32px] p-6 sm:p-8 text-center animate-booking-in">
           <div className="mx-auto flex justify-center">
             <ClayIcon name="calendar" size="xl" elevated />
           </div>
@@ -281,7 +306,7 @@ export function BookingView({
                 setConfirmedCode(null);
                 onGoToBookings();
               }}
-              className="flex-1 min-h-[48px] px-5 rounded-2xl clay-btn-primary text-sm font-semibold cursor-pointer"
+              className="flex-1 min-h-[48px] px-5 rounded-2xl theme-btn-primary text-sm font-semibold cursor-pointer"
             >
               عرض مواعيدي
             </button>
@@ -335,7 +360,11 @@ export function BookingView({
       />
 
       {/* Main Booking Composer */}
-      <div ref={formRef} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start scroll-mt-20">
+      <div
+        ref={formRef}
+        data-booking-theme={packageId}
+        className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start scroll-mt-20"
+      >
         <div className="lg:col-span-8 space-y-10">
           {/* Step 1: Vehicle Details */}
           <section className="space-y-4">
@@ -551,53 +580,104 @@ export function BookingView({
 
           {/* Step 2: Wash Package */}
           <section className="space-y-4">
-            <div className="flex items-center gap-3">
-              <ClayIcon name="wash" size="lg" elevated />
-              <div>
-                <h2 className="text-xl font-semibold text-[#0F2130]">02. باقة الغسيل</h2>
-                <p className="text-sm text-[#4B6175] mt-0.5">
-                  اختر مستوى العناية الخارجية والداخلية المناسب لسيارتك.
-                </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <ClayIcon name="wash" size="lg" elevated />
+                <div>
+                  <h2 className="text-xl font-semibold text-[#0F2130]">02. باقة الغسيل</h2>
+                  <p className="text-sm text-[#4B6175] mt-0.5">
+                    اختر مستوى العناية المناسب؛ تتناغم ألوان الواجهة مع الباقة المختارة.
+                  </p>
+                </div>
+              </div>
+              <div className="inline-flex items-center gap-2 text-xs text-[#4B6175]">
+                <span
+                  className="w-3 h-3 rounded-full border border-white/80 shadow-xs shrink-0"
+                  style={{ backgroundColor: activeTheme.accentHex }}
+                  aria-hidden="true"
+                />
+                <span>الثيم النشط:</span>
+                <span className="font-semibold theme-accent-text">{activeTheme.label}</span>
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
               {WASH_PACKAGES.map((pkg) => {
                 const active = packageId === pkg.id;
+                const pkgTheme = getBookingTheme(pkg.id);
                 return (
                   <button
                     key={pkg.id}
                     type="button"
+                    aria-pressed={active}
+                    data-booking-theme={pkg.id}
                     onClick={() => {
                       setPackageId(pkg.id);
                       if (!pkg.canUseCredit && paymentMethod === 'wash_card') {
                         setPaymentMethod('card_at_bay');
                       }
                     }}
-                    className={`text-start rounded-[26px] p-2.5 transition-all cursor-pointer flex flex-col ${
-                      active ? 'clay-card-active' : 'clay-card-sm hover:-translate-y-0.5'
+                    className={`group text-start rounded-[26px] p-2.5 flex flex-col cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pkg-accent)] focus-visible:ring-offset-2 ${
+                      active
+                        ? 'theme-card-active package-card-selected -translate-y-0.5'
+                        : 'clay-card-sm hover:-translate-y-1 transition-all duration-200'
                     }`}
                   >
-                    <div className="aspect-[4/3] w-full rounded-[18px] bg-gradient-to-br from-[#DCEAF3] to-[#C8DFEC] overflow-hidden">
+                    <div className="relative package-sheen aspect-[4/3] w-full rounded-[18px] bg-gradient-to-br from-[#DCEAF3] to-[#C8DFEC] overflow-hidden">
                       <img
                         src={pkg.imageUrl}
                         alt={pkg.name}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.045]"
                       />
+                      <div
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/45 via-black/15 to-transparent"
+                        aria-hidden="true"
+                      />
+                      <span className="pointer-events-none absolute bottom-2.5 start-3 text-[11px] font-semibold text-white/95 drop-shadow-xs">
+                        {pkgTheme.periodTag}
+                      </span>
+                      {active && (
+                        <span
+                          key={`check-${pkg.id}`}
+                          className="absolute top-2.5 end-2.5 w-7 h-7 rounded-full theme-btn-primary flex items-center justify-center animate-check-pop"
+                          aria-hidden="true"
+                        >
+                          <Check className="w-4 h-4" strokeWidth={2.75} />
+                        </span>
+                      )}
                     </div>
+
                     <div className="p-3.5 flex-1 flex flex-col">
                       <div className="flex items-baseline justify-between gap-2">
                         <h3 className="text-base font-semibold text-[#0F2130]">{pkg.name}</h3>
-                        <span className="text-base font-bold text-[#0D5C75] tabular-nums shrink-0">
+                        <span className="text-lg font-bold theme-accent-text tabular-nums shrink-0">
                           {formatUsd(pkg.price)}
                         </span>
                       </div>
-                      <p className="text-xs text-[#4B6175] mt-1 tabular-nums">
-                        {pkg.durationMinutes} دقيقة
-                        {pkg.canUseCredit ? ' · متاحة برصيد البطاقة' : ' · الدفع عند الوصول'}
-                      </p>
+
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[#4B6175] mt-1 tabular-nums">
+                        <span>{pkg.durationMinutes} دقيقة</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{pkg.canUseCredit ? 'متاحة برصيد البطاقة' : 'الدفع عند الوصول'}</span>
+                      </div>
+
                       <p className="text-sm text-[#4B6175] mt-2 leading-snug">{pkg.subtitle}</p>
+
+                      <ul className="mt-3 pt-2.5 border-t border-[#DCE6F0]/80 space-y-1.5">
+                        {pkg.includes.map((item) => (
+                          <li key={item} className="flex items-center gap-2 text-xs text-[#33495C]">
+                            <Check
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                active ? 'theme-accent-text' : 'text-[#7C93A6]'
+                              }`}
+                              strokeWidth={2.5}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{item}</span>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   </button>
                 );
@@ -618,25 +698,30 @@ export function BookingView({
                   <button
                     key={addon.id}
                     type="button"
+                    aria-pressed={checked}
                     onClick={() => toggleAddon(addon.id)}
-                    className={`w-full min-h-[58px] px-4 py-3 rounded-[18px] flex items-center justify-between gap-4 transition-all text-start cursor-pointer ${
-                      checked ? 'clay-card-active' : 'hover:bg-[#EEF4F9]/80'
+                    className={`w-full min-h-[58px] px-4 py-3 rounded-[18px] flex items-center justify-between gap-4 transition-all text-start cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pkg-accent)] ${
+                      checked ? 'theme-card-active animate-slot-select' : 'hover:bg-[#EEF4F9]/80'
                     }`}
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
                       <span
                         className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 transition-all ${
-                          checked ? 'clay-btn-primary' : 'clay-inset'
+                          checked ? 'theme-btn-primary' : 'clay-inset'
                         }`}
                       >
-                        {checked && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
+                        {checked && <Check className="w-3.5 h-3.5 animate-check-pop" strokeWidth={3} />}
                       </span>
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-[#0F2130] truncate">{addon.name}</p>
                         <p className="text-xs text-[#4B6175] tabular-nums">+{addon.durationMinutes} دقيقة</p>
                       </div>
                     </div>
-                    <span className="text-sm font-semibold text-[#0F2130] tabular-nums shrink-0">
+                    <span
+                      className={`text-sm font-semibold tabular-nums shrink-0 ${
+                        checked ? 'theme-accent-text' : 'text-[#0F2130]'
+                      }`}
+                    >
                       +{formatUsd(addon.price)}
                     </span>
                   </button>
@@ -661,8 +746,8 @@ export function BookingView({
                 <button
                   type="button"
                   onClick={() => setLocationType('studio')}
-                  className={`min-h-[38px] px-3.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                    locationType === 'studio' ? 'bg-white text-[#0F2130] shadow-xs' : 'text-[#4B6175]'
+                  className={`min-h-[38px] px-3.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                    locationType === 'studio' ? 'bg-white theme-accent-text shadow-xs' : 'text-[#4B6175]'
                   }`}
                 >
                   داخل الفرع
@@ -670,8 +755,8 @@ export function BookingView({
                 <button
                   type="button"
                   onClick={() => setLocationType('mobile')}
-                  className={`min-h-[38px] px-3.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                    locationType === 'mobile' ? 'bg-white text-[#0F2130] shadow-xs' : 'text-[#4B6175]'
+                  className={`min-h-[38px] px-3.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                    locationType === 'mobile' ? 'bg-white theme-accent-text shadow-xs' : 'text-[#4B6175]'
                   }`}
                 >
                   غسيل متنقل
@@ -687,13 +772,14 @@ export function BookingView({
                     <button
                       key={loc.id}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => setStudioId(loc.id)}
-                      className={`text-start p-4 rounded-2xl transition-all cursor-pointer ${
-                        active ? 'clay-card-active' : 'clay-card-sm'
+                      className={`text-start p-4 rounded-2xl transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pkg-accent)] ${
+                        active ? 'theme-card-active' : 'clay-card-sm hover:-translate-y-0.5'
                       }`}
                     >
                       <div className="flex items-center gap-1.5 text-sm font-semibold text-[#0F2130]">
-                        <MapPin className="w-4 h-4 text-[#0D5C75] shrink-0" />
+                        <MapPin className={`w-4 h-4 shrink-0 ${active ? 'theme-accent-text' : 'text-[#64748B]'}`} />
                         <span className="truncate">{loc.name}</span>
                       </div>
                       <p className="text-xs text-[#4B6175] mt-1.5 leading-snug">{loc.address}</p>
@@ -703,7 +789,7 @@ export function BookingView({
                 })}
               </div>
             ) : (
-              <label className="block">
+              <label className="block animate-booking-in">
                 <span className="block text-sm font-medium text-[#0F2130] mb-1.5">
                   عنوان المنزل أو موقف السيارة
                 </span>
@@ -713,56 +799,22 @@ export function BookingView({
                   placeholder="اسم الحي، الشارع، رقم المبنى أو الفيلا"
                   value={mobileAddress}
                   onChange={(e) => setMobileAddress(e.target.value)}
-                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-[#DCE6F0] bg-white text-sm text-[#0F2130] focus:outline-none focus:border-[#0D5C75]"
+                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-[#DCE6F0] bg-white text-sm text-[#0F2130] focus:outline-none focus:border-[var(--pkg-accent)]"
                 />
               </label>
             )}
 
-            {/* Horizontal Date Scroller */}
-            <div>
-              <p className="text-sm font-medium text-[#0F2130] mb-2">اختر التاريخ</p>
-              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1">
-                {upcomingDates.map((d) => {
-                  const active = date === d.iso;
-                  return (
-                    <button
-                      key={d.iso}
-                      type="button"
-                      onClick={() => setDate(d.iso)}
-                      className={`min-w-[74px] min-h-[68px] px-2.5 py-2 rounded-2xl flex flex-col items-center justify-center shrink-0 transition-all cursor-pointer ${
-                        active ? 'clay-btn-primary text-white' : 'clay-card-sm text-[#0F2130]'
-                      }`}
-                    >
-                      <span className={`text-[11px] font-medium ${active ? 'text-white/85' : 'text-[#4B6175]'}`}>
-                        {d.dayShort}
-                      </span>
-                      <span className="text-lg font-bold tabular-nums leading-tight mt-0.5">{d.dayNum}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Time Slots */}
-            <div>
-              <p className="text-sm font-medium text-[#0F2130] mb-2">اختر الوقت</p>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                {TIME_SLOTS.map((slot) => {
-                  const active = timeSlot === slot;
-                  return (
-                    <button
-                      key={slot}
-                      type="button"
-                      onClick={() => setTimeSlot(slot)}
-                      className={`min-h-[44px] px-3 rounded-xl text-xs font-medium tabular-nums transition-all cursor-pointer whitespace-nowrap ${
-                        active ? 'clay-card-active text-[#0D5C75]' : 'clay-btn-soft text-[#0F2130]'
-                      }`}
-                    >
-                      {slot}
-                    </button>
-                  );
-                })}
-              </div>
+            {/* Harmonized Date Scroller & Time-Period Grouped Slots */}
+            <div className="clay-card rounded-[26px] p-4 sm:p-5">
+              <DateTimePicker
+                dates={upcomingDates}
+                availability={availability}
+                selectedDate={date}
+                selectedTime={timeSlot}
+                onSelectDate={setDate}
+                onSelectTime={setTimeSlot}
+                durationMinutes={totalDuration}
+              />
             </div>
 
             <label className="block">
@@ -783,8 +835,11 @@ export function BookingView({
 
         {/* Sticky Booking Summary */}
         <aside className="lg:col-span-4 lg:sticky lg:top-24">
-          <div className="clay-card rounded-[28px] p-5 sm:p-6 space-y-5">
-            <h3 className="text-lg font-semibold text-[#0F2130]">ملخص الحجز</h3>
+          <div className="theme-summary-surface rounded-[28px] p-5 sm:p-6 space-y-5">
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="text-lg font-semibold text-[#0F2130]">ملخص الحجز</h3>
+              <span className="text-xs font-medium theme-accent-text">{activeTheme.label}</span>
+            </div>
 
             <div className="flex items-center gap-3 pb-4 border-b border-[#DCE6F0]">
               <span
@@ -828,7 +883,7 @@ export function BookingView({
                 </div>
               )}
               <div className="flex items-center justify-between pt-1 text-xs text-[#4B6175]">
-                <span>{formatDateReadable(date)} · {timeSlot}</span>
+                <span>{formatDateReadable(date)} · {timeSlot || 'غير متاح'}</span>
                 <span className="tabular-nums">{totalDuration} دقيقة</span>
               </div>
             </div>
@@ -840,9 +895,9 @@ export function BookingView({
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('card_at_bay')}
-                  className={`min-h-[44px] px-3 rounded-xl text-xs font-medium transition-all cursor-pointer ${
+                  className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                     effectivePayment === 'card_at_bay'
-                      ? 'clay-card-active text-[#0D5C75]'
+                      ? 'theme-card-active theme-accent-text'
                       : 'clay-btn-soft text-[#4B6175]'
                   }`}
                 >
@@ -852,9 +907,9 @@ export function BookingView({
                   type="button"
                   disabled={!canUseWashCard}
                   onClick={() => setPaymentMethod('wash_card')}
-                  className={`min-h-[44px] px-3 rounded-xl text-xs font-medium transition-all inline-flex items-center justify-center gap-1.5 ${
+                  className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
                     effectivePayment === 'wash_card'
-                      ? 'clay-card-active text-[#0D5C75] cursor-pointer'
+                      ? 'theme-card-active theme-accent-text cursor-pointer'
                       : canUseWashCard
                         ? 'clay-btn-soft text-[#4B6175] cursor-pointer'
                         : 'clay-inset text-[#94A3B8] cursor-not-allowed'
@@ -868,7 +923,10 @@ export function BookingView({
 
             <div className="flex items-baseline justify-between pt-3 border-t border-[#DCE6F0]">
               <span className="text-sm font-medium text-[#0F2130]">الإجمالي المستحق</span>
-              <span className="text-2xl font-bold text-[#0F2130] tabular-nums">
+              <span
+                key={`${packageId}-${effectivePayment}-${totalDue}`}
+                className="text-2xl font-bold theme-accent-text tabular-nums animate-price-pop"
+              >
                 {effectivePayment === 'wash_card' && totalDue === 0 ? '1 رصيد' : formatUsd(totalDue)}
               </span>
             </div>
@@ -879,9 +937,9 @@ export function BookingView({
 
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || (Boolean(user) && availableSlots.length === 0)}
               onClick={handleSubmit}
-              className="w-full min-h-[52px] px-5 rounded-2xl clay-btn-primary text-sm font-semibold disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[52px] px-5 rounded-2xl theme-btn-primary text-sm font-semibold disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
             >
               <span>
                 {submitting

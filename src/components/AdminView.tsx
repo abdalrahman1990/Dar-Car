@@ -1,10 +1,10 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { sendEmailVerification, type User } from 'firebase/auth';
 import {
   ArrowRight,
   Bell,
   CalendarDays,
   Check,
+  Clock,
   Database,
   Eraser,
   LayoutDashboard,
@@ -28,9 +28,13 @@ import {
   isAuthorizedAdminEmail,
   WASH_PACKAGES,
 } from '../lib/catalog.ts';
+import { formatSyrianPhone } from '../lib/syriaPhone.ts';
+import { AdminSchedulePanel } from './AdminSchedulePanel.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
 import { ClayIcon } from './ClayIcon.tsx';
 import type {
+  AppUser,
+  AvailabilitySettings,
   Booking,
   BookingStatus,
   NotificationCategory,
@@ -39,10 +43,10 @@ import type {
   WashReview,
 } from '../types/models.ts';
 
-type AdminSection = 'overview' | 'bookings' | 'customers' | 'alerts';
+type AdminSection = 'overview' | 'bookings' | 'customers' | 'schedule' | 'alerts';
 
 interface AdminViewProps {
-  user: User | null;
+  user: AppUser | null;
   bookings: Booking[];
   vehicles: Vehicle[];
   customers: UserProfile[];
@@ -62,6 +66,7 @@ interface AdminViewProps {
   onCreateUser: (input: {
     displayName: string;
     email: string;
+    phone?: string;
     washCredits: number;
     tier: UserProfile['tier'];
   }) => Promise<UserProfile>;
@@ -69,6 +74,7 @@ interface AdminViewProps {
     uid: string,
     input: {
       displayName: string;
+      phone?: string;
       washCredits: number;
       tier: UserProfile['tier'];
     },
@@ -76,6 +82,8 @@ interface AdminViewProps {
   onDeleteUser: (uid: string) => Promise<void>;
   onSeedDemoData: () => Promise<void>;
   onClearDemoData: () => Promise<void>;
+  availability: AvailabilitySettings;
+  onSaveAvailability: (next: AvailabilitySettings) => Promise<void>;
 }
 
 const TIER_LABELS: Record<UserProfile['tier'], string> = {
@@ -136,6 +144,8 @@ export function AdminView({
   onDeleteUser,
   onSeedDemoData,
   onClearDemoData,
+  availability,
+  onSaveAvailability,
 }: AdminViewProps) {
   const [section, setSection] = useState<AdminSection>('overview');
   const [searchQuery, setSearchQuery] = useState('');
@@ -145,8 +155,6 @@ export function AdminView({
   const [seedingDemo, setSeedingDemo] = useState(false);
   const [clearingDemo, setClearingDemo] = useState(false);
   const [adminLightboxPhoto, setAdminLightboxPhoto] = useState<string | null>(null);
-  const [sendingVerify, setSendingVerify] = useState(false);
-  const [verifyMessage, setVerifyMessage] = useState('');
 
   const [recipientId, setRecipientId] = useState('');
   const [alertTitle, setAlertTitle] = useState('');
@@ -158,6 +166,7 @@ export function AdminView({
   const [showAddUserForm, setShowAddUserForm] = useState(false);
   const [newUserName, setNewUserName] = useState('');
   const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserPhone, setNewUserPhone] = useState('');
   const [newUserCredits, setNewUserCredits] = useState('0');
   const [newUserTier, setNewUserTier] = useState<UserProfile['tier']>('standard');
   const [creatingUser, setCreatingUser] = useState(false);
@@ -166,6 +175,7 @@ export function AdminView({
 
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editUserName, setEditUserName] = useState('');
+  const [editUserPhone, setEditUserPhone] = useState('');
   const [editUserCredits, setEditUserCredits] = useState('0');
   const [editUserTier, setEditUserTier] = useState<UserProfile['tier']>('standard');
   const [savingUser, setSavingUser] = useState(false);
@@ -229,21 +239,39 @@ export function AdminView({
     ).map((row) => ({ ...row, pct: Math.round((row.count / total) * 100) }));
   }, [vehicles]);
 
+  const customerById = useMemo(
+    () => new Map(customers.map((c) => [c.uid, c])),
+    [customers],
+  );
+
   const filteredBookings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const compactQ = q.replace(/[\s\-()]/g, '');
     return bookings.filter((b) => {
       if (statusFilter !== 'all' && b.status !== statusFilter) return false;
       if (!q) return true;
+      const customer = customerById.get(b.ownerId);
+      const customerName = customer?.displayName.toLowerCase() ?? '';
+      const rawPhone = (customer?.phone ?? '').toLowerCase();
+      const formattedPhone = customer?.phone ? formatSyrianPhone(customer.phone).toLowerCase() : '';
+      const localPhone = rawPhone.replace(/^\+?963/, '0');
+      const phoneMatch =
+        !!rawPhone &&
+        (rawPhone.includes(compactQ) ||
+          localPhone.includes(compactQ) ||
+          formattedPhone.includes(q));
       return (
         b.confirmationCode.toLowerCase().includes(q) ||
         b.carSnapshot.makeModel.toLowerCase().includes(q) ||
         b.carSnapshot.plateNumber.toLowerCase().includes(q) ||
         b.carSnapshot.color.toLowerCase().includes(q) ||
         b.packageName.toLowerCase().includes(q) ||
-        b.locationAddress.toLowerCase().includes(q)
+        b.locationAddress.toLowerCase().includes(q) ||
+        customerName.includes(q) ||
+        phoneMatch
       );
     });
-  }, [bookings, searchQuery, statusFilter]);
+  }, [bookings, customerById, searchQuery, statusFilter]);
 
   const handleStatusChange = async (booking: Booking, nextStatus: BookingStatus) => {
     setBusyBookingId(booking.id);
@@ -325,11 +353,13 @@ export function AdminView({
       const created = await onCreateUser({
         displayName: newUserName,
         email: newUserEmail,
+        phone: newUserPhone.trim() || undefined,
         washCredits: Number(newUserCredits),
         tier: newUserTier,
       });
       setNewUserName('');
       setNewUserEmail('');
+      setNewUserPhone('');
       setNewUserCredits('0');
       setNewUserTier('standard');
       setShowAddUserForm(false);
@@ -347,6 +377,7 @@ export function AdminView({
     setConfirmDeleteUserId(null);
     setEditingUserId(c.uid);
     setEditUserName(c.displayName);
+    setEditUserPhone(c.phone ?? '');
     setEditUserCredits(String(c.washCredits));
     setEditUserTier(c.tier);
   };
@@ -357,6 +388,7 @@ export function AdminView({
     try {
       await onUpdateUser(uid, {
         displayName: editUserName,
+        phone: editUserPhone.trim(),
         washCredits: Number(editUserCredits),
         tier: editUserTier,
       });
@@ -446,70 +478,11 @@ export function AdminView({
     );
   }
 
-  if (!user.emailVerified) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center px-4">
-        <div className="max-w-md w-full clay-card rounded-[32px] p-8 text-center space-y-4">
-          <div className="flex justify-center">
-            <BrandLogo size="lg" showWordmark={false} />
-          </div>
-          <h1 className="text-xl font-bold text-[#0F2130]">يرجى تأكيد بريد المسؤول</h1>
-          <p className="text-sm text-[#4B6175] leading-relaxed">
-            لحماية لوحة الإدارة، يجب تأكيد البريد الإلكتروني (<span dir="ltr" className="font-medium text-[#0F2130]">{user.email}</span>) قبل عرض أو تعديل بيانات العملاء.
-          </p>
-          {verifyMessage && (
-            <p className="text-xs font-medium text-[#0D5C75] bg-[#DFF0F5] rounded-xl px-3.5 py-2.5">
-              {verifyMessage}
-            </p>
-          )}
-          <div className="flex flex-col gap-2.5 pt-1">
-            <button
-              type="button"
-              disabled={sendingVerify}
-              onClick={async () => {
-                setSendingVerify(true);
-                setVerifyMessage('');
-                try {
-                  await sendEmailVerification(user);
-                  setVerifyMessage('تم إرسال رابط التأكيد إلى بريدك الإلكتروني.');
-                } catch {
-                  setVerifyMessage('تعذر إرسال الرابط حالياً. حاول بعد قليل.');
-                } finally {
-                  setSendingVerify(false);
-                }
-              }}
-              className="w-full min-h-[46px] px-5 rounded-2xl clay-btn-primary text-sm font-semibold cursor-pointer disabled:opacity-60"
-            >
-              {sendingVerify ? 'جاري الإرسال...' : 'إرسال رابط تأكيد البريد'}
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await user.reload();
-                await user.getIdToken(true);
-                window.location.reload();
-              }}
-              className="w-full min-h-[44px] px-5 rounded-2xl clay-btn-soft text-sm font-medium text-[#0D5C75] cursor-pointer"
-            >
-              تم التأكيد، إعادة التحقق الآن
-            </button>
-            <button
-              type="button"
-              onClick={onExitAdmin}
-              className="min-h-[38px] text-xs font-medium text-[#4B6175] hover:text-[#0F2130] cursor-pointer"
-            >
-              العودة لتطبيق العملاء
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   const navItems: { id: AdminSection; label: string; Icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: 'نظرة عامة', Icon: LayoutDashboard },
     { id: 'bookings', label: 'الحجوزات', Icon: CalendarDays },
     { id: 'customers', label: 'العملاء والسيارات', Icon: Users },
+    { id: 'schedule', label: 'الأوقات المتاحة', Icon: Clock },
     { id: 'alerts', label: 'إرسال إشعار', Icon: Bell },
   ];
 
@@ -585,7 +558,9 @@ export function AdminView({
                   ? 'قائمة الحجوزات'
                   : section === 'customers'
                     ? 'العملاء والسيارات'
-                    : 'إرسال إشعار للعميل'}
+                    : section === 'schedule'
+                      ? 'الأوقات المتاحة يومياً'
+                      : 'إرسال إشعار للعميل'}
             </h1>
           </div>
 
@@ -787,6 +762,7 @@ export function AdminView({
                       <thead className="bg-[#EEF4F9] text-xs font-medium text-[#4B6175] border-b border-[#DCE6F0]">
                         <tr>
                           <th className="px-4 py-3 whitespace-nowrap text-start">الرمز</th>
+                          <th className="px-4 py-3 whitespace-nowrap text-start">العميل / الهاتف</th>
                           <th className="px-4 py-3 whitespace-nowrap text-start">السيارة</th>
                           <th className="px-4 py-3 whitespace-nowrap text-start">الباقة</th>
                           <th className="px-4 py-3 whitespace-nowrap text-start">الموعد</th>
@@ -797,10 +773,27 @@ export function AdminView({
                       <tbody className="divide-y divide-[#DCE6F0]">
                         {bookings.slice(0, 6).map((b) => {
                           const st = statusStyle(b.status);
+                          const customer = customerById.get(b.ownerId);
                           return (
                             <tr key={b.id} className="hover:bg-[#F5F9FC]">
                               <td dir="ltr" className="px-4 py-3 font-mono text-xs text-[#0F2130] whitespace-nowrap text-start">
                                 {b.confirmationCode}
+                              </td>
+                              <td className="px-4 py-3 whitespace-nowrap">
+                                <span className="block font-medium text-[#0F2130]">
+                                  {customer?.displayName ?? 'عميل غير معروف'}
+                                </span>
+                                {customer?.phone ? (
+                                  <a
+                                    href={`tel:${customer.phone}`}
+                                    dir="ltr"
+                                    className="inline-block font-mono text-xs text-[#0D5C75] hover:underline"
+                                  >
+                                    {formatSyrianPhone(customer.phone)}
+                                  </a>
+                                ) : (
+                                  <span className="block text-xs text-[#94A3B8]">—</span>
+                                )}
                               </td>
                               <td className="px-4 py-3 whitespace-nowrap">
                                 <span className="inline-flex items-center gap-2 font-medium text-[#0F2130]">
@@ -959,7 +952,7 @@ export function AdminView({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="ابحث باللوحة أو السيارة أو الرمز أو العنوان..."
+                    placeholder="ابحث بالعميل أو الهاتف أو اللوحة أو السيارة أو الرمز..."
                     className="w-full min-h-[42px] ps-10 pe-3.5 rounded-xl border border-[#DCE6F0] bg-white text-sm text-[#0F2130] focus:outline-none focus:border-[#0D5C75]"
                   />
                 </div>
@@ -993,6 +986,7 @@ export function AdminView({
                       <thead className="bg-[#EEF4F9] text-xs font-medium text-[#4B6175] border-b border-[#DCE6F0]">
                         <tr>
                           <th className="px-4 py-3 whitespace-nowrap text-start">الحجز</th>
+                          <th className="px-4 py-3 whitespace-nowrap text-start">العميل / الهاتف</th>
                           <th className="px-4 py-3 whitespace-nowrap text-start">بيانات السيارة</th>
                           <th className="px-4 py-3 whitespace-nowrap text-start">الخدمة والموعد</th>
                           <th className="px-4 py-3 whitespace-nowrap text-start">الحالة</th>
@@ -1004,6 +998,7 @@ export function AdminView({
                         {filteredBookings.map((b) => {
                           const st = statusStyle(b.status);
                           const busy = busyBookingId === b.id;
+                          const customer = customerById.get(b.ownerId);
                           return (
                             <tr key={b.id} className="hover:bg-[#F5F9FC]">
                               <td className="px-4 py-3.5 align-top whitespace-nowrap">
@@ -1013,6 +1008,22 @@ export function AdminView({
                                 <p className="text-xs text-[#4B6175] mt-0.5 max-w-[180px] truncate">
                                   {b.locationAddress}
                                 </p>
+                              </td>
+                              <td className="px-4 py-3.5 align-top whitespace-nowrap">
+                                <p className="font-medium text-[#0F2130]">
+                                  {customer?.displayName ?? 'عميل غير معروف'}
+                                </p>
+                                {customer?.phone ? (
+                                  <a
+                                    href={`tel:${customer.phone}`}
+                                    dir="ltr"
+                                    className="inline-block font-mono text-xs text-[#0D5C75] hover:underline mt-0.5"
+                                  >
+                                    {formatSyrianPhone(customer.phone)}
+                                  </a>
+                                ) : (
+                                  <p className="text-xs text-[#94A3B8] mt-0.5">—</p>
+                                )}
                               </td>
                               <td className="px-4 py-3.5 align-top whitespace-nowrap">
                                 <p className="inline-flex items-center gap-2 font-medium text-[#0F2130]">
@@ -1115,7 +1126,7 @@ export function AdminView({
                     onSubmit={handleCreateUserSubmit}
                     className="p-5 bg-[#F4F8FB] border-b border-[#DCE6F0] space-y-4"
                   >
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
                       <label className="block">
                         <span className="block text-xs font-semibold text-[#0F2130] mb-1.5">الاسم الكامل</span>
                         <input
@@ -1139,6 +1150,19 @@ export function AdminView({
                           value={newUserEmail}
                           onChange={(e) => setNewUserEmail(e.target.value)}
                           className="w-full min-h-[42px] px-3.5 rounded-xl border border-[#DCE6F0] bg-white text-sm text-[#0F2130] text-start focus:outline-none focus:border-[#0D5C75]"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="block text-xs font-semibold text-[#0F2130] mb-1.5">رقم الهاتف (سوريا)</span>
+                        <input
+                          type="tel"
+                          dir="ltr"
+                          inputMode="tel"
+                          maxLength={20}
+                          placeholder="09XX XXX XXX"
+                          value={newUserPhone}
+                          onChange={(e) => setNewUserPhone(e.target.value)}
+                          className="w-full min-h-[42px] px-3.5 rounded-xl border border-[#DCE6F0] bg-white text-sm text-[#0F2130] font-mono text-start focus:outline-none focus:border-[#0D5C75]"
                         />
                       </label>
                       <label className="block">
@@ -1221,6 +1245,7 @@ export function AdminView({
                         <tr>
                           <th className="px-4 py-3 whitespace-nowrap text-start">الاسم</th>
                           <th className="px-4 py-3 whitespace-nowrap text-start">البريد الإلكتروني</th>
+                          <th className="px-4 py-3 whitespace-nowrap text-start">رقم الهاتف</th>
                           <th className="px-4 py-3 whitespace-nowrap text-start">بطاقة الغسيل</th>
                           <th className="px-4 py-3 whitespace-nowrap text-end">الرصيد</th>
                           <th className="px-4 py-3 whitespace-nowrap text-end">إجمالي الغسلات</th>
@@ -1249,6 +1274,29 @@ export function AdminView({
                               </td>
                               <td dir="ltr" className="px-4 py-3 text-[#4B6175] whitespace-nowrap text-start">
                                 {c.email}
+                              </td>
+                              <td dir="ltr" className="px-4 py-3 whitespace-nowrap text-start font-mono text-xs">
+                                {isEditing ? (
+                                  <input
+                                    type="tel"
+                                    dir="ltr"
+                                    inputMode="tel"
+                                    maxLength={20}
+                                    placeholder="09XX XXX XXX"
+                                    value={editUserPhone}
+                                    onChange={(e) => setEditUserPhone(e.target.value)}
+                                    className="w-36 min-h-[34px] px-2.5 rounded-lg border border-[#DCE6F0] bg-white text-xs text-[#0F2130] font-mono text-start"
+                                  />
+                                ) : c.phone ? (
+                                  <a
+                                    href={`tel:${c.phone}`}
+                                    className="text-[#0D5C75] hover:underline"
+                                  >
+                                    {formatSyrianPhone(c.phone)}
+                                  </a>
+                                ) : (
+                                  <span className="text-[#94A3B8]">—</span>
+                                )}
                               </td>
                               <td className="px-4 py-3 whitespace-nowrap">
                                 {isEditing ? (
@@ -1417,6 +1465,11 @@ export function AdminView({
                 )}
               </div>
             </div>
+          ) : section === 'schedule' ? (
+            <AdminSchedulePanel
+              availability={availability}
+              onSave={onSaveAvailability}
+            />
           ) : (
             <div className="max-w-2xl clay-card rounded-[28px] p-6 space-y-5">
               <div className="flex items-center gap-3">
@@ -1456,7 +1509,8 @@ export function AdminView({
                   >
                     {customers.map((c) => (
                       <option key={c.uid} value={c.uid}>
-                        {c.displayName} ({c.email})
+                        {c.displayName}
+                        {c.phone ? ` — ${formatSyrianPhone(c.phone)}` : ` (${c.email})`}
                       </option>
                     ))}
                   </select>

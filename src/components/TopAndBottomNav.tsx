@@ -1,14 +1,13 @@
-import type { User } from 'firebase/auth';
 import { LogOut } from 'lucide-react';
 import type { ClayIconName } from '../lib/catalog.ts';
-import type { AppTab, UserProfile } from '../types/models.ts';
+import type { AppTab, AppUser, UserProfile } from '../types/models.ts';
 import { BrandLogo } from './BrandLogo.tsx';
 import { ClayIcon } from './ClayIcon.tsx';
 
 interface NavProps {
   activeTab: AppTab;
   onTabChange: (tab: AppTab) => void;
-  user: User | null;
+  user: AppUser | null;
   profile: UserProfile | null;
   isAdmin: boolean;
   upcomingCount: number;

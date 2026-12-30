@@ -1,4 +1,16 @@
-import type { Timestamp } from 'firebase/firestore';
+export interface AppUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  phone?: string;
+}
+
+export interface AppTimestamp {
+  seconds: number;
+  nanoseconds: number;
+  toMillis: () => number;
+  toDate: () => Date;
+}
 
 export type VehicleType =
   | 'sedan'
@@ -36,20 +48,21 @@ export interface NotificationItem {
   category: NotificationCategory;
   bookingId: string;
   read: boolean;
-  createdAt: Timestamp;
+  createdAt: AppTimestamp;
 }
 
 export interface UserProfile {
   uid: string;
   displayName: string;
   email: string;
+  phone?: string;
   cardNumber: string;
   tier: CardTier;
   washCredits: number;
   stampCount: number;
   totalWashes: number;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface Vehicle {
@@ -65,8 +78,8 @@ export interface Vehicle {
   year: number;
   notes: string;
   isDefault: boolean;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface CarSnapshot {
@@ -99,8 +112,8 @@ export interface Booking {
   paymentMethod: PaymentMethod;
   status: BookingStatus;
   notes: string;
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface CardTransaction {
@@ -111,7 +124,7 @@ export interface CardTransaction {
   creditsDelta: number;
   amountUsd: number;
   bookingId: string;
-  createdAt: Timestamp;
+  createdAt: AppTimestamp;
 }
 
 export interface VehicleFormInput {
@@ -137,8 +150,8 @@ export interface WashReview {
   highlights: string[];
   comment: string;
   photos: string[];
-  createdAt: Timestamp;
-  updatedAt: Timestamp;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface WashReviewInput {
@@ -150,4 +163,11 @@ export interface WashReviewInput {
   comment: string;
   photos: string[];
 }
+
+export interface AvailabilitySettings {
+  allSlots: string[];
+  defaultSlots: string[];
+  dateOverrides: Record<string, string[]>;
+}
+
 

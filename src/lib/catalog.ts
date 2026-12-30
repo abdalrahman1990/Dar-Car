@@ -153,9 +153,9 @@ export const WASH_ADDONS: WashAddon[] = [
 ];
 
 export const STUDIO_LOCATIONS: StudioLocation[] = [
-  { id: 'harbor', name: 'فرع الواجهة البحرية', address: '420 شارع بييرفيو، المسارات 1–4', hours: '7:00 ص – 8:00 م' },
-  { id: 'midtown', name: 'فرع وسط المدينة', address: '885 شارع ميرسر، الدور P1', hours: '7:30 ص – 7:30 م' },
-  { id: 'westside', name: 'فرع الحي الغربي', address: '1910 طريق الأرز، الجناح B', hours: '8:00 ص – 8:00 م' },
+  { id: 'damascus_mezzeh', name: 'فرع دمشق – المزة', address: 'أوتوستراد المزة، قرب دوار الجمارك', hours: '8:00 ص – 9:00 م' },
+  { id: 'damascus_malki', name: 'فرع دمشق – المالكي', address: 'شارع عدنان المالكي، المسارات 1–4', hours: '8:30 ص – 8:30 م' },
+  { id: 'aleppo_shahbaa', name: 'فرع حلب – الشهباء', address: 'حي الشهباء الجديدة، الشارع الرئيسي', hours: '8:00 ص – 9:00 م' },
 ];
 
 export const TIME_SLOTS = [

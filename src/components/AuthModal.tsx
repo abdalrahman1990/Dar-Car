@@ -1,13 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import {
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  updateProfile,
-} from 'firebase/auth';
-import { Eye, EyeOff, Loader2, Lock, Mail, User as UserIcon, X } from 'lucide-react';
-import { auth } from '../lib/firebase.ts';
+import { Eye, EyeOff, Loader2, Lock, Mail, Phone, User as UserIcon, X } from 'lucide-react';
+import { loginWithEmail, registerWithEmail, resetPasswordWithEmail } from '../lib/localAuth.ts';
+import { normalizeSyrianPhone, SYRIA_PHONE_ERROR } from '../lib/syriaPhone.ts';
 import { BrandLogo } from './BrandLogo.tsx';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
@@ -19,39 +13,10 @@ interface AuthModalProps {
   onSuccess?: (message: string) => void;
 }
 
-function mapFirebaseAuthError(error: unknown): string {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code)
-      : '';
-
-  switch (code) {
-    case 'auth/invalid-email':
-      return 'صيغة البريد الإلكتروني غير صحيحة.';
-    case 'auth/user-not-found':
-    case 'auth/wrong-password':
-    case 'auth/invalid-credential':
-      return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
-    case 'auth/email-already-in-use':
-      return 'هذا البريد الإلكتروني مسجل مسبقاً. جرّب تسجيل الدخول.';
-    case 'auth/weak-password':
-      return 'كلمة المرور ضعيفة جداً. يجب أن تكون 6 أحرف على الأقل.';
-    case 'auth/too-many-requests':
-      return 'محاولات كثيرة متتالية. انتظر قليلاً ثم حاول مجدداً.';
-    case 'auth/network-request-failed':
-      return 'تعذر الاتصال بالخادم. تحقق من اتصال الإنترنت.';
-    case 'auth/operation-not-allowed':
-      return 'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل بعد في إعدادات Firebase Authentication.';
-    case 'auth/user-disabled':
-      return 'تم تعطيل هذا الحساب. يرجى التواصل مع الإدارة.';
-    default:
-      return 'تعذر إتمام العملية حالياً. تحقق من بياناتك وحاول مرة أخرى.';
-  }
-}
-
 export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: AuthModalProps) {
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [displayName, setDisplayName] = useState('');
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -65,6 +30,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
     setMode(initialMode);
     setError('');
     setInfo('');
+    setPhone('');
     setPassword('');
     setConfirmPassword('');
     setShowPassword(false);
@@ -92,21 +58,12 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
       return;
     }
 
-    if (mode === 'reset') {
-      setBusy(true);
-      try {
-        await sendPasswordResetEmail(auth, cleanEmail);
-        setInfo('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
-      } catch (err) {
-        setError(mapFirebaseAuthError(err));
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-
     if (password.length < 6) {
-      setError('يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.');
+      setError(
+        mode === 'reset'
+          ? 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل.'
+          : 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.',
+      );
       return;
     }
 
@@ -116,34 +73,44 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
         setError('يرجى إدخال اسمك الكامل.');
         return;
       }
+      if (!normalizeSyrianPhone(phone)) {
+        setError(SYRIA_PHONE_ERROR);
+        return;
+      }
       if (password !== confirmPassword) {
         setError('كلمتا المرور غير متطابقتين.');
         return;
       }
     }
 
+    if (mode === 'reset' && password !== confirmPassword) {
+      setError('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+
     setBusy(true);
     try {
       if (mode === 'signin') {
-        await signInWithEmailAndPassword(auth, cleanEmail, password);
+        await loginWithEmail(cleanEmail, password);
         onSuccess?.('تم تسجيل الدخول بنجاح');
         onClose();
-      } else {
-        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        const cleanName = displayName.trim().slice(0, 80);
-        if (cleanName) {
-          await updateProfile(cred.user, { displayName: cleanName });
-        }
-        try {
-          await sendEmailVerification(cred.user);
-        } catch {
-          // Verification email sending failure should not block account creation
-        }
+      } else if (mode === 'signup') {
+        await registerWithEmail(displayName, phone, cleanEmail, password);
         onSuccess?.('تم إنشاء حسابك بنجاح');
         onClose();
+      } else {
+        await resetPasswordWithEmail(cleanEmail, password);
+        setInfo('تم تحديث كلمة المرور بنجاح. يمكنك تسجيل الدخول الآن.');
+        setMode('signin');
+        setPassword('');
+        setConfirmPassword('');
       }
     } catch (err) {
-      setError(mapFirebaseAuthError(err));
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'تعذر إتمام العملية حالياً. تحقق من بياناتك وحاول مرة أخرى.',
+      );
     } finally {
       setBusy(false);
     }
@@ -159,7 +126,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
-      <div className="w-full sm:max-w-md clay-card rounded-t-[30px] sm:rounded-[30px] p-6 sm:p-7 space-y-5 max-h-[92vh] overflow-y-auto">
+      <div className="w-full sm:max-w-md bg-[#F8FAFC] border border-[#DCE6F0] shadow-[0_20px_50px_rgba(15,23,42,0.2)] rounded-t-[28px] sm:rounded-[28px] p-6 sm:p-7 space-y-5 max-h-[92vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <BrandLogo size="sm" showWordmark={false} />
@@ -169,14 +136,14 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
                   ? 'تسجيل الدخول'
                   : mode === 'signup'
                     ? 'إنشاء حساب جديد'
-                    : 'استعادة كلمة المرور'}
+                    : 'تغيير كلمة المرور'}
               </h2>
               <p className="text-xs text-[#4B6175] mt-0.5">
                 {mode === 'signin'
                   ? 'أدخل بريدك الإلكتروني وكلمة المرور للمتابعة'
                   : mode === 'signup'
                     ? 'أنشئ حسابك لحفظ سياراتك وحجز مواعيد الغسيل'
-                    : 'سنرسل لك رابط إعادة التعيين عبر البريد'}
+                    : 'أدخل بريدك الإلكتروني وكلمة المرور الجديدة'}
               </p>
             </div>
           </div>
@@ -185,14 +152,14 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
             aria-label="إغلاق نافذة الدخول"
             onClick={onClose}
             disabled={busy}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-2xl clay-btn-soft text-[#4B6175] shrink-0 cursor-pointer disabled:opacity-50"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white border border-[#DCE6F0] text-[#4B6175] hover:text-[#0F2130] hover:bg-[#F1F5F9] shrink-0 cursor-pointer disabled:opacity-50 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {mode !== 'reset' && (
-          <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl clay-inset">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#E9F0F7] border border-[#DCE6F0]">
             <button
               type="button"
               onClick={() => {
@@ -200,8 +167,10 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
                 setError('');
                 setInfo('');
               }}
-              className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                mode === 'signin' ? 'clay-btn-soft text-[#0D5C75]' : 'text-[#4B6175]'
+              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                mode === 'signin'
+                  ? 'bg-white text-[#0D5C75] border border-[#DCE6F0]'
+                  : 'text-[#4B6175] hover:text-[#0F2130]'
               }`}
             >
               تسجيل الدخول
@@ -213,8 +182,10 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
                 setError('');
                 setInfo('');
               }}
-              className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                mode === 'signup' ? 'clay-btn-soft text-[#0D5C75]' : 'text-[#4B6175]'
+              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                mode === 'signup'
+                  ? 'bg-white text-[#0D5C75] border border-[#DCE6F0]'
+                  : 'text-[#4B6175] hover:text-[#0F2130]'
               }`}
             >
               حساب جديد
@@ -224,21 +195,56 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
 
         <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
           {mode === 'signup' && (
-            <label className="block space-y-1.5">
-              <span className="text-xs font-semibold text-[#0F2130]">الاسم الكامل</span>
-              <div className="relative">
-                <UserIcon className="w-4 h-4 text-[#6B8196] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  autoComplete="name"
-                  required
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="مثال: أحمد محمد"
-                  className="w-full min-h-[46px] ps-10 pe-3.5 rounded-2xl border border-[#DCE6F0] bg-white text-sm text-[#0F2130] focus:outline-none focus:border-[#0D5C75]"
-                />
-              </div>
-            </label>
+            <>
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-[#0F2130]">الاسم الكامل</span>
+                <div className="relative">
+                  <UserIcon className="w-4 h-4 text-[#6B8196] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    autoComplete="name"
+                    required
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="مثال: أحمد محمد"
+                    className="w-full min-h-[46px] ps-10 pe-3.5 rounded-2xl border border-[#DCE6F0] bg-white text-sm text-[#0F2130] focus:outline-none focus:border-[#0D5C75]"
+                  />
+                </div>
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-[#0F2130]">
+                  رقم الهاتف (سوريا) <span className="text-[#B91C1C]">*</span>
+                </span>
+                <div
+                  dir="ltr"
+                  className="flex items-center min-h-[46px] rounded-2xl border border-[#DCE6F0] bg-white focus-within:border-[#0D5C75] overflow-hidden"
+                >
+                  <span className="inline-flex items-center gap-1.5 ps-3 pe-2.5 h-full py-2.5 border-e border-[#DCE6F0] bg-[#F8FAFC] text-xs font-semibold text-[#0F2130] shrink-0 select-none">
+                    <Phone className="w-3.5 h-3.5 text-[#0D5C75]" />
+                    <span>+963</span>
+                  </span>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    dir="ltr"
+                    autoComplete="tel"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    required
+                    maxLength={20}
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="0933 123 456"
+                    className="flex-1 min-w-0 px-3 py-2.5 bg-transparent text-sm text-start text-[#0F2130] focus:outline-none tabular-nums"
+                  />
+                </div>
+                <span className="block text-[11px] text-[#64748B]">
+                  أدخل رقم موبايل سوري يبدأ بـ 09 لتأكيد حجوزاتك والتواصل عند الوصول.
+                </span>
+              </label>
+            </>
           )}
 
           <label className="block space-y-1.5">
@@ -249,6 +255,9 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
                 type="email"
                 dir="ltr"
                 autoComplete="email"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -258,57 +267,67 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
             </div>
           </label>
 
-          {mode !== 'reset' && (
-            <label className="block space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#0F2130]">كلمة المرور</span>
-                {mode === 'signin' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('reset');
-                      setError('');
-                      setInfo('');
-                    }}
-                    className="text-[11px] font-medium text-[#0D5C75] hover:underline cursor-pointer"
-                  >
-                    نسيت كلمة المرور؟
-                  </button>
-                )}
-              </div>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-[#6B8196] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  dir="ltr"
-                  autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full min-h-[46px] ps-10 pe-11 rounded-2xl border border-[#DCE6F0] bg-white text-sm text-start text-[#0F2130] focus:outline-none focus:border-[#0D5C75]"
-                />
+          <label className="block space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#0F2130]">
+                {mode === 'reset' ? 'كلمة المرور الجديدة' : 'كلمة المرور'}
+              </span>
+              {mode === 'signin' && (
                 <button
                   type="button"
-                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="w-9 h-9 rounded-xl flex items-center justify-center text-[#6B8196] hover:text-[#0F2130] absolute end-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                  onClick={() => {
+                    setMode('reset');
+                    setError('');
+                    setInfo('');
+                    setPassword('');
+                    setConfirmPassword('');
+                  }}
+                  className="text-[11px] font-medium text-[#0D5C75] hover:underline cursor-pointer"
                 >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  نسيت كلمة المرور؟
                 </button>
-              </div>
-            </label>
-          )}
+              )}
+            </div>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-[#6B8196] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type={showPassword ? 'text' : 'password'}
+                dir="ltr"
+                autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full min-h-[46px] ps-10 pe-11 rounded-2xl border border-[#DCE6F0] bg-white text-sm text-start text-[#0F2130] focus:outline-none focus:border-[#0D5C75]"
+              />
+              <button
+                type="button"
+                aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                onClick={() => setShowPassword((prev) => !prev)}
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-[#6B8196] hover:text-[#0F2130] absolute end-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </label>
 
-          {mode === 'signup' && (
+          {(mode === 'signup' || mode === 'reset') && (
             <label className="block space-y-1.5">
-              <span className="text-xs font-semibold text-[#0F2130]">تأكيد كلمة المرور</span>
+              <span className="text-xs font-semibold text-[#0F2130]">
+                {mode === 'reset' ? 'تأكيد كلمة المرور الجديدة' : 'تأكيد كلمة المرور'}
+              </span>
               <div className="relative">
                 <Lock className="w-4 h-4 text-[#6B8196] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type={showPassword ? 'text' : 'password'}
                   dir="ltr"
                   autoComplete="new-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
@@ -334,7 +353,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
           <button
             type="submit"
             disabled={busy}
-            className="w-full min-h-[48px] px-6 rounded-2xl clay-btn-primary text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            className="w-full min-h-[48px] px-6 rounded-xl bg-[#0D5C75] hover:bg-[#094659] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-colors"
           >
             {busy && <Loader2 className="w-4 h-4 animate-spin" />}
             <span>
@@ -347,8 +366,8 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
                     ? 'جاري إنشاء الحساب...'
                     : 'إنشاء الحساب'
                   : busy
-                    ? 'جاري الإرسال...'
-                    : 'إرسال رابط الاستعادة'}
+                    ? 'جاري التحديث...'
+                    : 'حفظ كلمة المرور الجديدة'}
             </span>
           </button>
 
@@ -359,6 +378,8 @@ export function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }: 
                 setMode('signin');
                 setError('');
                 setInfo('');
+                setPassword('');
+                setConfirmPassword('');
               }}
               className="w-full min-h-[40px] text-xs font-semibold text-[#4B6175] hover:text-[#0F2130] cursor-pointer"
             >

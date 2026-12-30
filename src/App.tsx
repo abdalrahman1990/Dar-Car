@@ -4,7 +4,6 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { AuthModal } from './components/AuthModal.tsx';
 import { BrandLogo } from './components/BrandLogo.tsx';
 import { ClayIcon } from './components/ClayIcon.tsx';
@@ -24,7 +23,7 @@ import {
   WASH_ADDONS,
   type CreditPack,
 } from './lib/catalog.ts';
-import { auth } from './lib/firebase.ts';
+import { getCurrentAuthUser, logoutUser, onAuthStateChange } from './lib/localAuth.ts';
 import { clearDemoData, seedDemoData } from './services/demoSeedService.ts';
 import {
   adminCreateUserProfile,
@@ -42,15 +41,18 @@ import {
   fetchAllReviewsAdmin,
   fetchAllUsersAdmin,
   fetchAllVehiclesAdmin,
+  fetchAvailabilitySettings,
   fetchBookings,
   fetchCardTransactions,
   fetchNotifications,
   fetchReviews,
   fetchVehicles,
+  getDefaultAvailability,
   markAllNotificationsRead,
   markNotificationRead,
   removeVehicle,
   rescheduleBooking,
+  saveAvailabilitySettings,
   saveVehicle,
   saveWashReview,
   setDefaultVehicle,
@@ -58,6 +60,8 @@ import {
 } from './services/washService.ts';
 import type {
   AppTab,
+  AppUser,
+  AvailabilitySettings,
   Booking,
   BookingStatus,
   CardTransaction,
@@ -86,7 +90,7 @@ function LusterApp() {
   const [adminMode, setAdminMode] = useState<boolean>(() => isAdminRoute());
   const [activeTab, setActiveTab] = useState<Exclude<AppTab, 'admin'>>('book');
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AppUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -100,6 +104,7 @@ function LusterApp() {
   const [adminCustomers, setAdminCustomers] = useState<UserProfile[]>([]);
   const [adminReviews, setAdminReviews] = useState<WashReview[]>([]);
   const [adminLoading, setAdminLoading] = useState(false);
+  const [availability, setAvailability] = useState<AvailabilitySettings>(() => getDefaultAvailability());
 
   const [bannerError, setBannerError] = useState('');
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
@@ -119,7 +124,7 @@ function LusterApp() {
     }, 3600);
   }, []);
 
-  const loadAccountData = useCallback(async (activeUser: User) => {
+  const loadAccountData = useCallback(async (activeUser: AppUser) => {
     setDataLoading(true);
     setBannerError('');
     try {
@@ -146,15 +151,38 @@ function LusterApp() {
   }, []);
 
   const loadAdminData = useCallback(async () => {
-    if (!auth.currentUser || !isAuthorizedAdminEmail(auth.currentUser.email)) return;
+    const currentUser = getCurrentAuthUser();
+    if (!currentUser || !isAuthorizedAdminEmail(currentUser.email)) return;
     setAdminLoading(true);
     try {
-      const [allBkgs, allVehs, allUsers, allRevs] = await Promise.all([
+      let [allBkgs, allVehs, allUsers, allRevs] = await Promise.all([
         fetchAllBookingsAdmin(),
         fetchAllVehiclesAdmin(),
         fetchAllUsersAdmin(),
         fetchAllReviewsAdmin(),
       ]);
+      const demoDismissed = (() => {
+        try {
+          return window.localStorage.getItem('dar_car_demo_dismissed_v1') === 'true';
+        } catch {
+          return false;
+        }
+      })();
+      const hasDemoUsers = allUsers.some((u) => u.uid.startsWith('demo_'));
+      const demoNeedsPhoneBackfill = allUsers.some(
+        (u) => u.uid.startsWith('demo_usr_') && !u.phone,
+      );
+      if (!demoDismissed && (!hasDemoUsers || demoNeedsPhoneBackfill)) {
+        const { addedCount } = await seedDemoData(currentUser.uid);
+        if (addedCount > 0 || demoNeedsPhoneBackfill) {
+          [allBkgs, allVehs, allUsers, allRevs] = await Promise.all([
+            fetchAllBookingsAdmin(),
+            fetchAllVehiclesAdmin(),
+            fetchAllUsersAdmin(),
+            fetchAllReviewsAdmin(),
+          ]);
+        }
+      }
       setAdminBookings(allBkgs);
       setAdminVehicles(allVehs);
       setAdminCustomers(allUsers);
@@ -168,7 +196,7 @@ function LusterApp() {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+    const unsubscribe = onAuthStateChange((nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
@@ -190,6 +218,10 @@ function LusterApp() {
   }, [loadAccountData]);
 
   useEffect(() => {
+    void fetchAvailabilitySettings().then(setAvailability).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     const syncRoute = () => setAdminMode(isAdminRoute());
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
@@ -206,7 +238,7 @@ function LusterApp() {
   }, []);
 
   useEffect(() => {
-    if (adminMode && user && isAuthorizedAdminEmail(user.email) && user.emailVerified) {
+    if (adminMode && user && isAuthorizedAdminEmail(user.email)) {
       void loadAdminData();
     }
   }, [adminMode, user, loadAdminData]);
@@ -231,7 +263,7 @@ function LusterApp() {
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    await logoutUser();
     setActiveTab('book');
   };
 
@@ -397,6 +429,7 @@ function LusterApp() {
   const handleAdminCreateUser = async (input: {
     displayName: string;
     email: string;
+    phone?: string;
     washCredits: number;
     tier: UserProfile['tier'];
   }) => {
@@ -410,6 +443,7 @@ function LusterApp() {
     uid: string,
     input: {
       displayName: string;
+      phone?: string;
       washCredits: number;
       tier: UserProfile['tier'];
     },
@@ -429,6 +463,11 @@ function LusterApp() {
     if (!user) return;
     setBannerError('');
     try {
+      try {
+        window.localStorage.removeItem('dar_car_demo_dismissed_v1');
+      } catch {
+        // ignore storage errors
+      }
       const { addedCount } = await seedDemoData(user.uid);
       await Promise.all([loadAdminData(), loadAccountData(user)]);
       showToast(
@@ -446,6 +485,11 @@ function LusterApp() {
     if (!user) return;
     setBannerError('');
     try {
+      try {
+        window.localStorage.setItem('dar_car_demo_dismissed_v1', 'true');
+      } catch {
+        // ignore storage errors
+      }
       const { removedCount } = await clearDemoData(user.uid);
       await Promise.all([loadAdminData(), loadAccountData(user)]);
       showToast(
@@ -457,6 +501,12 @@ function LusterApp() {
       console.error('Failed clearing demo data:', error);
       setBannerError('تعذر حذف البيانات التجريبية. يرجى المحاولة مرة أخرى.');
     }
+  };
+
+  const handleSaveAvailability = async (next: AvailabilitySettings) => {
+    const saved = await saveAvailabilitySettings(next);
+    setAvailability(saved);
+    showToast('تم حفظ جدول الأوقات المتاحة');
   };
 
   const isAdmin = isAuthorizedAdminEmail(user?.email);
@@ -517,6 +567,8 @@ function LusterApp() {
           onDeleteUser={handleAdminDeleteUser}
           onSeedDemoData={handleSeedDemoData}
           onClearDemoData={handleClearDemoData}
+          availability={availability}
+          onSaveAvailability={handleSaveAvailability}
         />
         {toastMessage && (
           <div className="fixed bottom-6 start-6 z-50 px-4 py-2.5 rounded-xl bg-[#0D1B24] text-white text-sm font-medium shadow-lg whitespace-nowrap">
@@ -580,6 +632,7 @@ function LusterApp() {
             user={user}
             profile={profile}
             vehicles={vehicles}
+            availability={availability}
             preselectedVehicleId={preselectedVehicleId}
             onClearPreselect={() => setPreselectedVehicleId(null)}
             onSignIn={handleSignIn}
@@ -612,6 +665,7 @@ function LusterApp() {
           <BookingsView
             user={user}
             bookings={bookings}
+            availability={availability}
             loading={dataLoading}
             onSignIn={handleSignIn}
             onGoToBook={() => setActiveTab('book')}
