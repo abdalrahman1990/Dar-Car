@@ -1,5 +1,7 @@
+import { deleteApp, initializeApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
+  getAuth,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -8,6 +10,7 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import type { AppUser } from '../types/models.ts';
 import { auth } from './firebase.ts';
 import { normalizeSyrianPhone, SYRIA_PHONE_ERROR } from './syriaPhone.ts';
@@ -286,4 +289,46 @@ export async function reloadCurrentAuthUser(): Promise<boolean> {
   await current.reload();
   await current.getIdToken(true);
   return current.emailVerified;
+}
+
+export async function provisionWorkerAuthAccount(
+  email: string,
+  password: string,
+  displayName: string,
+): Promise<{ uid: string; email: string }> {
+  const cleanEmail = normalizeEmail(email);
+  if (!isValidEmail(cleanEmail)) {
+    throw new Error('صيغة البريد الإلكتروني غير صحيحة.');
+  }
+  if (password.length < 6) {
+    throw new Error('يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.');
+  }
+  const cleanName = displayName.trim().slice(0, 80);
+  const secondaryName = `darcar-worker-prov-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+  const secondaryApp = initializeApp(firebaseConfig, secondaryName);
+  const secondaryAuth = getAuth(secondaryApp);
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+    if (cleanName.length >= 2) {
+      try {
+        await updateProfile(cred.user, { displayName: cleanName });
+      } catch {
+        // Non-fatal display name update
+      }
+    }
+    const result = {
+      uid: cred.user.uid,
+      email: (cred.user.email || cleanEmail).trim().toLowerCase(),
+    };
+    await signOut(secondaryAuth);
+    return result;
+  } catch (error) {
+    throw mapFirebaseAuthError(error);
+  } finally {
+    try {
+      await deleteApp(secondaryApp);
+    } catch {
+      // Ignore cleanup error
+    }
+  }
 }

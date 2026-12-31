@@ -37,7 +37,7 @@
         },
         "permissions": {
           "type": "array",
-          "description": "Explicit granular Admin Dashboard permission keys granted to this user (max 6 items)."
+          "description": "Explicit granular Admin Dashboard permission keys granted to this user (max 7 items)."
         },
         "cardNumber": {
           "type": "string",
@@ -270,13 +270,100 @@
         },
         "status": {
           "type": "string",
-          "enum": ["confirmed", "in_progress", "completed", "cancelled"],
+          "enum": ["confirmed", "assigned", "accepted", "en_route", "arrived", "in_progress", "completed", "cancelled"],
           "description": "Current appointment lifecycle status."
         },
         "notes": {
           "type": "string",
           "maxLength": 240,
           "description": "Optional appointment instructions."
+        },
+        "requiredUnitType": {
+          "type": "string",
+          "enum": ["moto", "van"],
+          "description": "Worker unit type required for the selected package and add-ons."
+        },
+        "sectorId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Matched Damascus work sector document ID."
+        },
+        "sectorName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Snapshot name of the matched Damascus work sector."
+        },
+        "carLat": {
+          "type": "number",
+          "description": "Customer car pin latitude coordinate (-90 to 90)."
+        },
+        "carLng": {
+          "type": "number",
+          "description": "Customer car pin longitude coordinate (-180 to 180)."
+        },
+        "assignedWorkerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Assigned field worker document ID."
+        },
+        "assignedWorkerName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Assigned field worker display name."
+        },
+        "assignedWorkerPhone": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^(|\\+9639[0-9]{8})$",
+          "description": "Assigned field worker WhatsApp phone number."
+        },
+        "assignedWorkerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the linked field worker or team leader."
+        },
+        "whatsappDispatchedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when booking was dispatched via WhatsApp."
+        },
+        "acceptedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the worker accepted the booking."
+        },
+        "arrivedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the worker arrived at the car location."
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when service execution started."
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when service execution completed."
+        },
+        "executionNotes": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Field execution notes logged by worker or admin."
+        },
+        "workerLat": {
+          "type": "number",
+          "description": "Latest worker latitude reported during execution."
+        },
+        "workerLng": {
+          "type": "number",
+          "description": "Latest worker longitude reported during execution."
+        },
+        "workerLocationUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest worker GPS update."
         },
         "createdAt": {
           "type": "string",
@@ -540,7 +627,7 @@
         },
         "permissions": {
           "type": "array",
-          "description": "Granted Admin Dashboard permission keys (max 6 items)."
+          "description": "Granted Admin Dashboard permission keys (max 7 items)."
         },
         "updatedAt": {
           "type": "string",
@@ -549,6 +636,221 @@
         }
       },
       "required": ["uid", "email", "role", "permissions", "updatedAt"]
+    },
+    "WorkSector": {
+      "title": "WorkSector",
+      "description": "Public Damascus mobile-wash service sector defining geographic coverage center, radius area, and assigned van/motorcycle unit capacity.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Display name of the work sector."
+        },
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9\\-]+$",
+          "description": "Short sector code."
+        },
+        "neighborhoods": {
+          "type": "string",
+          "maxLength": 260,
+          "description": "Comma-separated Damascus neighborhoods covered by this sector."
+        },
+        "centerLat": {
+          "type": "number",
+          "description": "Sector center latitude coordinate."
+        },
+        "centerLng": {
+          "type": "number",
+          "description": "Sector center longitude coordinate."
+        },
+        "radiusKm": {
+          "type": "number",
+          "description": "Sector coverage radius in kilometers (0.5 to 25)."
+        },
+        "colorHex": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Map circle stroke and fill color."
+        },
+        "vanCount": {
+          "type": "number",
+          "description": "Number of equipped steam wash vans assigned to this sector."
+        },
+        "motoCount": {
+          "type": "number",
+          "description": "Number of quick-wash motorcycle units assigned to this sector."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this sector currently accepts mobile wash bookings."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "name",
+        "code",
+        "neighborhoods",
+        "centerLat",
+        "centerLng",
+        "radiusKm",
+        "colorHex",
+        "vanCount",
+        "motoCount",
+        "active",
+        "updatedAt"
+      ]
+    },
+    "FieldWorker": {
+      "title": "FieldWorker",
+      "description": "Staff-only field worker directory record used to dispatch mobile wash bookings via WhatsApp.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Worker full name."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 13,
+          "maxLength": 20,
+          "pattern": "^\\+9639[0-9]{8}$",
+          "description": "Normalized Syrian WhatsApp mobile number."
+        },
+        "unitType": {
+          "type": "string",
+          "enum": ["moto", "van"],
+          "description": "Worker unit type: motorcycle quick wash or equipped steam van."
+        },
+        "sectorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Assigned work sector document ID."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the worker is currently available for WhatsApp dispatch."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional equipment or shift notes."
+        },
+        "authUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional linked Firebase Auth UID for Staff App login."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional staff login email."
+        },
+        "workerRole": {
+          "type": "string",
+          "enum": ["solo_worker", "team_leader"],
+          "description": "Distinguishes independent motorcycle worker from steam-van team leader."
+        },
+        "teamName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional field team display name."
+        },
+        "approved": {
+          "type": "boolean",
+          "description": "Whether admin approved this worker for dispatch."
+        },
+        "availabilityStatus": {
+          "type": "string",
+          "enum": ["available", "busy", "offline"],
+          "description": "Live availability status updated from Staff App."
+        },
+        "payoutPerWashUsd": {
+          "type": "number",
+          "description": "Estimated worker payout per completed wash in USD."
+        },
+        "currentLat": {
+          "type": "number",
+          "description": "Latest worker GPS latitude."
+        },
+        "currentLng": {
+          "type": "number",
+          "description": "Latest worker GPS longitude."
+        },
+        "locationUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last worker GPS update."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["name", "phone", "unitType", "sectorId", "active", "notes", "updatedAt"]
+    },
+    "SavedAddress": {
+      "title": "SavedAddress",
+      "description": "Customer saved car wash location with coordinates and matched sector.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "address": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "sectorId": { "type": "string", "maxLength": 128 },
+        "sectorName": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "label", "address", "lat", "lng", "sectorId", "sectorName", "notes", "isDefault", "createdAt", "updatedAt"]
+    },
+    "SupportRequest": {
+      "title": "SupportRequest",
+      "description": "Customer support inquiry, complaint, or account deletion request.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "userEmail": { "type": "string", "maxLength": 120 },
+        "userPhone": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["support", "complaint", "delete_account"] },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "message": { "type": "string", "minLength": 4, "maxLength": 800 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "userName", "userEmail", "userPhone", "type", "subject", "message", "status", "adminReply", "createdAt", "updatedAt"]
+    },
+    "CatalogSettings": {
+      "title": "CatalogSettings",
+      "description": "Dynamic wash packages, add-ons, and monthly subscription plans managed from Admin App.",
+      "type": "object",
+      "properties": {
+        "packages": { "type": "array" },
+        "addons": { "type": "array" },
+        "monthlyPlans": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["packages", "addons", "monthlyPlans", "updatedAt"]
     }
   },
   "firestore": {
@@ -580,9 +882,25 @@
       "schema": { "$ref": "#/entities/WashReview" },
       "description": "Post-wash star ratings, comments, and photo review attachments (one document per completed booking)."
     },
+    "/sectors/{sectorId}": {
+      "schema": { "$ref": "#/entities/WorkSector" },
+      "description": "Publicly readable Damascus mobile-wash work sectors managed by admins."
+    },
+    "/workers/{workerId}": {
+      "schema": { "$ref": "#/entities/FieldWorker" },
+      "description": "Field worker directory for Staff App login and WhatsApp dispatch."
+    },
+    "/addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/SavedAddress" },
+      "description": "Private customer saved car wash locations."
+    },
+    "/supportRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/SupportRequest" },
+      "description": "Customer support tickets, complaints, and account deletion requests."
+    },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/AvailabilitySettings" },
-      "description": "Publicly readable booking availability schedule managed exclusively by admins."
+      "description": "Publicly readable booking availability schedule and services catalog managed by admins."
     }
   }
 }

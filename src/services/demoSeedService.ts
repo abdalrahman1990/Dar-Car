@@ -8,7 +8,9 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { DEFAULT_DAMASCUS_SECTORS } from '../lib/sectors.ts';
 import type {
+  AdminPermission,
   BookingStatus,
   CarSnapshot,
   LocationType,
@@ -16,8 +18,12 @@ import type {
   PackageId,
   PaymentMethod,
   UserProfile,
+  UserRole,
   VehicleSize,
   VehicleType,
+  WorkerAvailability,
+  WorkerRoleType,
+  WorkerUnitType,
 } from '../types/models.ts';
 
 function isoOffset(daysFromToday: number): string {
@@ -75,6 +81,42 @@ interface SeedBooking {
   paymentMethod: PaymentMethod;
   status: BookingStatus;
   notes: string;
+  requiredUnitType?: WorkerUnitType;
+  sectorId?: string;
+  sectorName?: string;
+  carLat?: number;
+  carLng?: number;
+  assignedWorkerId?: string;
+  assignedWorkerName?: string;
+  assignedWorkerPhone?: string;
+}
+
+interface SeedStaffUser {
+  id: string;
+  displayName: string;
+  email: string;
+  phone: string;
+  cardNumber: string;
+  role: Extract<UserRole, 'staff' | 'manager'>;
+  permissions: AdminPermission[];
+}
+
+interface SeedWorker {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  unitType: WorkerUnitType;
+  workerRole: WorkerRoleType;
+  teamName: string;
+  sectorId: string;
+  approved: boolean;
+  active: boolean;
+  availabilityStatus: WorkerAvailability;
+  payoutPerWashUsd: number;
+  currentLat: number;
+  currentLng: number;
+  notes: string;
 }
 
 interface SeedNotif {
@@ -131,6 +173,207 @@ const DEMO_USERS: SeedUser[] = [
     cardNumber: 'LC-9034-4156',
     tier: 'silver',
     washCredits: 5,
+  },
+];
+
+const DEMO_STAFF_USERS: SeedStaffUser[] = [
+  {
+    id: 'demo_staff_1',
+    displayName: 'أمير زيدان (مدير عمليات تجريبي)',
+    email: 'amir.manager@demo.darcar.sy',
+    phone: '+963933200101',
+    cardNumber: 'DC-STF-001',
+    role: 'manager',
+    permissions: [
+      'view_overview',
+      'manage_bookings',
+      'manage_customers',
+      'manage_sectors',
+      'manage_schedule',
+      'send_alerts',
+    ],
+  },
+  {
+    id: 'demo_staff_2',
+    displayName: 'لينا عطية (موظفة حجوزات تجريبية)',
+    email: 'lina.staff@demo.darcar.sy',
+    phone: '+963944200102',
+    cardNumber: 'DC-STF-002',
+    role: 'staff',
+    permissions: ['view_overview', 'manage_bookings'],
+  },
+];
+
+const DEMO_WORKERS: SeedWorker[] = [
+  {
+    id: 'demo_wrk_1',
+    name: 'طارق العلي',
+    phone: '+963933100101',
+    email: 'tareq.van1@demo.darcar.sy',
+    unitType: 'van',
+    workerRole: 'team_leader',
+    teamName: 'فريق البخار 1',
+    sectorId: 'sector_1',
+    approved: true,
+    active: true,
+    availabilityStatus: 'available',
+    payoutPerWashUsd: 18,
+    currentLat: 33.5031,
+    currentLng: 36.2442,
+    notes: 'بيانات تجريبية · سيارة بخار مجهزة وتلميع شامل',
+  },
+  {
+    id: 'demo_wrk_2',
+    name: 'باسل الخوري',
+    phone: '+963944100102',
+    email: 'basel.moto1@demo.darcar.sy',
+    unitType: 'moto',
+    workerRole: 'solo_worker',
+    teamName: '',
+    sectorId: 'sector_1',
+    approved: true,
+    active: true,
+    availabilityStatus: 'available',
+    payoutPerWashUsd: 7,
+    currentLat: 33.5008,
+    currentLng: 36.2478,
+    notes: 'بيانات تجريبية · دراجة نارية للغسيل السريع',
+  },
+  {
+    id: 'demo_wrk_3',
+    name: 'مازن الحلبي',
+    phone: '+963955100201',
+    email: 'mazen.van2@demo.darcar.sy',
+    unitType: 'van',
+    workerRole: 'team_leader',
+    teamName: 'فريق البخار 2',
+    sectorId: 'sector_2',
+    approved: true,
+    active: true,
+    availabilityStatus: 'busy',
+    payoutPerWashUsd: 18,
+    currentLat: 33.5169,
+    currentLng: 36.2738,
+    notes: 'بيانات تجريبية · تنظيف بخار وسيراميك',
+  },
+  {
+    id: 'demo_wrk_4',
+    name: 'رامي ديب',
+    phone: '+963966100202',
+    email: 'rami.moto2@demo.darcar.sy',
+    unitType: 'moto',
+    workerRole: 'solo_worker',
+    teamName: '',
+    sectorId: 'sector_2',
+    approved: true,
+    active: true,
+    availabilityStatus: 'available',
+    payoutPerWashUsd: 7,
+    currentLat: 33.5152,
+    currentLng: 36.2772,
+    notes: 'بيانات تجريبية · غسيل سريع داخلي وخارجي',
+  },
+  {
+    id: 'demo_wrk_5',
+    name: 'سامر نصار',
+    phone: '+963988100301',
+    email: 'samer.van3@demo.darcar.sy',
+    unitType: 'van',
+    workerRole: 'team_leader',
+    teamName: 'فريق البخار 3',
+    sectorId: 'sector_3',
+    approved: true,
+    active: true,
+    availabilityStatus: 'available',
+    payoutPerWashUsd: 18,
+    currentLat: 33.5138,
+    currentLng: 36.3105,
+    notes: 'بيانات تجريبية · غسيل محرك وفرش بالبخار',
+  },
+  {
+    id: 'demo_wrk_6',
+    name: 'مهند الحسن',
+    phone: '+963933100302',
+    email: 'muhannad.moto3@demo.darcar.sy',
+    unitType: 'moto',
+    workerRole: 'solo_worker',
+    teamName: '',
+    sectorId: 'sector_3',
+    approved: true,
+    active: true,
+    availabilityStatus: 'available',
+    payoutPerWashUsd: 7,
+    currentLat: 33.5119,
+    currentLng: 36.3142,
+    notes: 'بيانات تجريبية · دراجة نارية سريعة',
+  },
+  {
+    id: 'demo_wrk_7',
+    name: 'وليد الشامي',
+    phone: '+963944100401',
+    email: 'walid.van4@demo.darcar.sy',
+    unitType: 'van',
+    workerRole: 'team_leader',
+    teamName: 'فريق البخار 4',
+    sectorId: 'sector_4',
+    approved: true,
+    active: true,
+    availabilityStatus: 'offline',
+    payoutPerWashUsd: 17,
+    currentLat: 33.4858,
+    currentLng: 36.2909,
+    notes: 'بيانات تجريبية · دوام مسائي بالسيارة المجهزة',
+  },
+  {
+    id: 'demo_wrk_8',
+    name: 'علاء بركات',
+    phone: '+963966100402',
+    email: 'alaa.moto4@demo.darcar.sy',
+    unitType: 'moto',
+    workerRole: 'solo_worker',
+    teamName: '',
+    sectorId: 'sector_4',
+    approved: true,
+    active: true,
+    availabilityStatus: 'available',
+    payoutPerWashUsd: 7,
+    currentLat: 33.4841,
+    currentLng: 36.2935,
+    notes: 'بيانات تجريبية · غسيل خارجي سريع',
+  },
+  {
+    id: 'demo_wrk_9',
+    name: 'كريم الأحمد',
+    phone: '+963955100501',
+    email: 'karim.van5@demo.darcar.sy',
+    unitType: 'van',
+    workerRole: 'team_leader',
+    teamName: 'فريق البخار 5',
+    sectorId: 'sector_5',
+    approved: true,
+    active: true,
+    availabilityStatus: 'available',
+    payoutPerWashUsd: 19,
+    currentLat: 33.5415,
+    currentLng: 36.2652,
+    notes: 'بيانات تجريبية · فريق دمر وبرزة للبخار',
+  },
+  {
+    id: 'demo_wrk_10',
+    name: 'ياسر قدور',
+    phone: '+963988100502',
+    email: 'yasser.moto5@demo.darcar.sy',
+    unitType: 'moto',
+    workerRole: 'solo_worker',
+    teamName: '',
+    sectorId: 'sector_5',
+    approved: true,
+    active: true,
+    availabilityStatus: 'available',
+    payoutPerWashUsd: 7,
+    currentLat: 33.5396,
+    currentLng: 36.2684,
+    notes: 'بيانات تجريبية · دراجة نارية سريعة',
   },
 ];
 
@@ -280,6 +523,14 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       paymentMethod: 'card_at_bay',
       status: 'in_progress',
       notes: 'التركيز على الجنوط الأمامية',
+      requiredUnitType: 'van',
+      sectorId: 'sector_1',
+      sectorName: 'القطاع 1: المزة وكفرسوسة والربوة',
+      carLat: 33.503,
+      carLng: 36.245,
+      assignedWorkerId: 'demo_wrk_1',
+      assignedWorkerName: 'طارق العلي',
+      assignedWorkerPhone: '+963933100101',
     },
     {
       id: 'demo_bkg_2',
@@ -302,6 +553,11 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       paymentMethod: 'card_at_bay',
       status: 'confirmed',
       notes: 'يفضل الاتصال عند الجاهزية',
+      requiredUnitType: 'van',
+      sectorId: 'sector_2',
+      sectorName: 'القطاع 2: المالكي وأبو رمانة والشعلان',
+      carLat: 33.516,
+      carLng: 36.275,
     },
     {
       id: 'demo_bkg_3',
@@ -390,6 +646,14 @@ function buildDemoBookings(adminUid: string, vehicles: SeedVehicle[]): SeedBooki
       paymentMethod: 'card_at_bay',
       status: 'completed',
       notes: '',
+      requiredUnitType: 'van',
+      sectorId: 'sector_5',
+      sectorName: 'القطاع 5: دمر وبرزة وركن الدين',
+      carLat: 33.541,
+      carLng: 36.266,
+      assignedWorkerId: 'demo_wrk_9',
+      assignedWorkerName: 'كريم الأحمد',
+      assignedWorkerPhone: '+963955100501',
     },
     {
       id: 'demo_bkg_7',
@@ -489,6 +753,105 @@ function buildDemoNotifications(adminUid: string): SeedNotif[] {
   ];
 }
 
+export async function seedDemoStaffData(): Promise<{ addedCount: number }> {
+  try {
+    const [uSnap, saSnap, sSnap, wSnap] = await Promise.all([
+      getDocs(query(collection(db, 'users'), limit(150))),
+      getDocs(query(collection(db, 'staffAccess'), limit(100))),
+      getDocs(query(collection(db, 'sectors'), limit(50))),
+      getDocs(query(collection(db, 'workers'), limit(150))),
+    ]);
+
+    const existingUsers = new Set(uSnap.docs.map((d) => d.id));
+    const existingStaffAccess = new Set(saSnap.docs.map((d) => d.id));
+    const existingSectors = new Set(sSnap.docs.map((d) => d.id));
+    const existingWorkers = new Set(wSnap.docs.map((d) => d.id));
+
+    const batch = writeBatch(db);
+    let addedCount = 0;
+
+    for (const s of DEFAULT_DAMASCUS_SECTORS) {
+      if (existingSectors.has(s.id)) continue;
+      batch.set(doc(db, 'sectors', s.id), {
+        name: s.name,
+        code: s.code,
+        neighborhoods: s.neighborhoods,
+        centerLat: s.centerLat,
+        centerLng: s.centerLng,
+        radiusKm: s.radiusKm,
+        colorHex: s.colorHex,
+        vanCount: Math.round(s.vanCount),
+        motoCount: Math.round(s.motoCount),
+        active: s.active,
+        updatedAt: serverTimestamp(),
+      });
+      addedCount += 1;
+    }
+
+    for (const st of DEMO_STAFF_USERS) {
+      if (!existingUsers.has(st.id)) {
+        batch.set(doc(db, 'users', st.id), {
+          uid: st.id,
+          displayName: st.displayName,
+          email: st.email,
+          phone: st.phone,
+          role: st.role,
+          permissions: st.permissions,
+          cardNumber: st.cardNumber,
+          tier: 'standard',
+          washCredits: 0,
+          stampCount: 0,
+          totalWashes: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        addedCount += 1;
+      }
+      if (!existingStaffAccess.has(st.id)) {
+        batch.set(doc(db, 'staffAccess', st.id), {
+          uid: st.id,
+          email: st.email,
+          role: st.role,
+          permissions: st.permissions,
+          updatedAt: serverTimestamp(),
+        });
+        addedCount += 1;
+      }
+    }
+
+    for (const w of DEMO_WORKERS) {
+      if (existingWorkers.has(w.id)) continue;
+      batch.set(doc(db, 'workers', w.id), {
+        name: w.name,
+        phone: w.phone,
+        email: w.email,
+        unitType: w.unitType,
+        workerRole: w.workerRole,
+        teamName: w.teamName,
+        sectorId: w.sectorId,
+        approved: w.approved,
+        active: w.active,
+        availabilityStatus: w.availabilityStatus,
+        payoutPerWashUsd: w.payoutPerWashUsd,
+        authUid: '',
+        currentLat: w.currentLat,
+        currentLng: w.currentLng,
+        locationUpdatedAt: serverTimestamp(),
+        notes: w.notes,
+        updatedAt: serverTimestamp(),
+      });
+      addedCount += 1;
+    }
+
+    if (addedCount > 0) {
+      await batch.commit();
+    }
+    return { addedCount };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'demo_staff_seed');
+  }
+}
+
 export async function seedDemoData(adminUid: string): Promise<{ addedCount: number }> {
   const vehicles = buildDemoVehicles(adminUid);
   const bookings = buildDemoBookings(adminUid, vehicles);
@@ -496,7 +859,7 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
 
   try {
     const [uSnap, vSnap, bSnap, nSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(100))),
+      getDocs(query(collection(db, 'users'), limit(150))),
       getDocs(query(collection(db, 'vehicles'), limit(100))),
       getDocs(query(collection(db, 'bookings'), limit(100))),
       getDocs(query(collection(db, 'notifications'), limit(100))),
@@ -560,7 +923,7 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
 
     for (const b of bookings) {
       if (existingBookings.has(b.id)) continue;
-      batch.set(doc(db, 'bookings', b.id), {
+      const bookingPayload: Record<string, unknown> = {
         ownerId: b.ownerId,
         vehicleId: b.vehicleId,
         confirmationCode: b.confirmationCode,
@@ -582,7 +945,17 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
         notes: b.notes,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (b.requiredUnitType) bookingPayload.requiredUnitType = b.requiredUnitType;
+      if (b.sectorId) bookingPayload.sectorId = b.sectorId;
+      if (b.sectorName) bookingPayload.sectorName = b.sectorName;
+      if (typeof b.carLat === 'number') bookingPayload.carLat = b.carLat;
+      if (typeof b.carLng === 'number') bookingPayload.carLng = b.carLng;
+      if (b.assignedWorkerId) bookingPayload.assignedWorkerId = b.assignedWorkerId;
+      if (b.assignedWorkerName) bookingPayload.assignedWorkerName = b.assignedWorkerName;
+      if (b.assignedWorkerPhone) bookingPayload.assignedWorkerPhone = b.assignedWorkerPhone;
+
+      batch.set(doc(db, 'bookings', b.id), bookingPayload);
       addedCount += 1;
     }
 
@@ -603,7 +976,8 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
     if (addedCount > 0) {
       await batch.commit();
     }
-    return { addedCount };
+    const staffResult = await seedDemoStaffData();
+    return { addedCount: addedCount + staffResult.addedCount };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'demo_seed');
   }
@@ -611,11 +985,13 @@ export async function seedDemoData(adminUid: string): Promise<{ addedCount: numb
 
 export async function clearDemoData(adminUid: string): Promise<{ removedCount: number }> {
   try {
-    const [bSnap, vSnap, uSnap, nSnap] = await Promise.all([
+    const [bSnap, vSnap, uSnap, nSnap, wSnap, saSnap] = await Promise.all([
       getDocs(query(collection(db, 'bookings'), limit(150))),
       getDocs(query(collection(db, 'vehicles'), limit(150))),
       getDocs(query(collection(db, 'users'), limit(150))),
       getDocs(query(collection(db, 'notifications'), limit(150))),
+      getDocs(query(collection(db, 'workers'), limit(150))),
+      getDocs(query(collection(db, 'staffAccess'), limit(100))),
     ]);
 
     const batch = writeBatch(db);
@@ -641,6 +1017,18 @@ export async function clearDemoData(adminUid: string): Promise<{ removedCount: n
     }
     for (const d of nSnap.docs) {
       if (d.id.startsWith('demo_')) {
+        batch.delete(d.ref);
+        removedCount += 1;
+      }
+    }
+    for (const d of wSnap.docs) {
+      if (d.id.startsWith('demo_')) {
+        batch.delete(d.ref);
+        removedCount += 1;
+      }
+    }
+    for (const d of saSnap.docs) {
+      if (d.id.startsWith('demo_') && d.id !== adminUid) {
         batch.delete(d.ref);
         removedCount += 1;
       }

@@ -17,6 +17,8 @@ import {
   isAuthorizedAdminEmail,
   BLUEPRINT_LIMITS,
   computeTier,
+  FIXED_STUDIO_ENABLED,
+  getDefaultCatalogSettings,
   sanitizePlate,
   TIME_SLOTS,
   type CreditPack,
@@ -25,6 +27,7 @@ import {
 import { consumePendingPhone, updateAuthDisplayName } from '../lib/authService.ts';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import { isValidRole, sanitizePermissions } from '../lib/rbac.ts';
+import { DEFAULT_DAMASCUS_SECTORS, SECTOR_COLORS, getUnitTypeLabel } from '../lib/sectors.ts';
 import { normalizeSyrianPhone, SYRIA_PHONE_ERROR } from '../lib/syriaPhone.ts';
 import type {
   AdminPermission,
@@ -34,17 +37,28 @@ import type {
   BookingStatus,
   CardTransaction,
   CarSnapshot,
+  CatalogSettings,
+  FieldWorker,
   LocationType,
   NotificationCategory,
   NotificationItem,
   PaymentMethod,
+  SavedAddress,
+  SavedAddressInput,
   StaffAccessRecord,
+  SupportRequest,
+  SupportRequestStatus,
+  SupportRequestType,
   UserProfile,
   UserRole,
   Vehicle,
   VehicleFormInput,
   WashReview,
   WashReviewInput,
+  WorkerAvailability,
+  WorkerRoleType,
+  WorkerUnitType,
+  WorkSector,
 } from '../types/models.ts';
 
 function generateId(prefix: string): string {
@@ -415,6 +429,11 @@ export interface CreateBookingArgs {
   timeSlot: string;
   paymentMethod: PaymentMethod;
   notes: string;
+  requiredUnitType?: WorkerUnitType;
+  sectorId?: string;
+  sectorName?: string;
+  carLat?: number;
+  carLng?: number;
 }
 
 export async function createBooking(
@@ -437,11 +456,17 @@ export async function createBooking(
     timeSlot,
     paymentMethod,
     notes,
+    requiredUnitType,
+    sectorId,
+    sectorName,
+    carLat,
+    carLng,
   } = args;
 
+  const effectiveLocationType: LocationType = FIXED_STUDIO_ENABLED ? locationType : 'mobile';
   const cleanAddress = locationAddress.trim().slice(0, BLUEPRINT_LIMITS.addressMax);
   if (cleanAddress.length < 2) {
-    throw new Error('يرجى اختيار فرع الغسيل أو إدخال عنوان الخدمة.');
+    throw new Error('يرجى تحديد موقع السيارة وإدخال العنوان أو أقرب معلم.');
   }
   if (!BLUEPRINT_LIMITS.datePattern.test(date)) {
     throw new Error('يرجى اختيار تاريخ موعد صحيح.');
@@ -536,7 +561,7 @@ export async function createBooking(
       packageId: pkg.id,
       packageName: pkg.name.slice(0, 60),
       addons: cleanAddons,
-      locationType,
+      locationType: effectiveLocationType,
       locationAddress: cleanAddress,
       date,
       timeSlot: timeSlot.slice(0, 20),
@@ -548,6 +573,11 @@ export async function createBooking(
       paymentMethod: effectivePayment,
       status: 'confirmed',
       notes: notes.trim().slice(0, BLUEPRINT_LIMITS.notesMax),
+      requiredUnitType: requiredUnitType ?? pkg.requiredUnitType,
+      ...(sectorId ? { sectorId: sectorId.slice(0, 128) } : {}),
+      ...(sectorName ? { sectorName: sectorName.slice(0, 100) } : {}),
+      ...(typeof carLat === 'number' && Number.isFinite(carLat) ? { carLat: Math.max(-90, Math.min(90, Number(carLat.toFixed(6)))) } : {}),
+      ...(typeof carLng === 'number' && Number.isFinite(carLng) ? { carLng: Math.max(-180, Math.min(180, Number(carLng.toFixed(6)))) } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1076,12 +1106,20 @@ export async function adminUpdateBookingStatus(
 ): Promise<void> {
   const statusTitles: Record<BookingStatus, string> = {
     confirmed: 'تم تأكيد الموعد',
-    in_progress: 'سيارتك في مسار الغسيل الآن',
-    completed: 'سيارتك جاهزة للاستلام',
+    assigned: 'تم تعيين فريق الغسيل',
+    accepted: 'قبل العامل مهمة الغسيل',
+    en_route: 'فريق الغسيل في الطريق إليك',
+    arrived: 'وصل الفريق إلى موقع سيارتك',
+    in_progress: 'جاري غسيل سيارتك الآن',
+    completed: 'اكتمل الغسيل وسيارتك جاهزة',
     cancelled: 'تم إلغاء الموعد من الإدارة',
   };
   const statusBodies: Record<BookingStatus, string> = {
     confirmed: `تم تأكيد باقة ${booking.packageName} لسيارة ${booking.carSnapshot.makeModel} (${booking.confirmationCode}).`,
+    assigned: `تم إسناد الطلب ${booking.confirmationCode} إلى ${booking.assignedWorkerName || 'فريق العمل'}.`,
+    accepted: `قبل ${booking.assignedWorkerName || 'العامل'} مهمة غسيل سيارتك (${booking.confirmationCode}).`,
+    en_route: `الفريق في طريقه إلى ${booking.locationAddress} لغسيل سيارة ${booking.carSnapshot.makeModel}.`,
+    arrived: `وصل الفريق إلى موقع سيارتك (${booking.carSnapshot.plateNumber}) وسيبدأ التنفيذ خلال لحظات.`,
     in_progress: `جاري غسيل سيارة ${booking.carSnapshot.makeModel} (${booking.carSnapshot.plateNumber}) الآن.`,
     completed: `انتهى غسيل سيارة ${booking.carSnapshot.makeModel} (${booking.carSnapshot.plateNumber}) وهي جاهزة بأفضل لمعان.`,
     cancelled: `تم إلغاء الحجز ${booking.confirmationCode} لسيارة ${booking.carSnapshot.makeModel}.`,
@@ -1089,10 +1127,16 @@ export async function adminUpdateBookingStatus(
 
   try {
     const batch = writeBatch(db);
-    batch.update(doc(db, 'bookings', booking.id), {
+    const updates: Record<string, unknown> = {
       status: nextStatus,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (nextStatus === 'accepted') updates.acceptedAt = serverTimestamp();
+    if (nextStatus === 'arrived') updates.arrivedAt = serverTimestamp();
+    if (nextStatus === 'in_progress') updates.startedAt = serverTimestamp();
+    if (nextStatus === 'completed') updates.completedAt = serverTimestamp();
+
+    batch.update(doc(db, 'bookings', booking.id), updates);
     const notifId = generateId('ntf');
     batch.set(doc(db, 'notifications', notifId), {
       recipientId: booking.ownerId,
@@ -1230,3 +1274,814 @@ export async function saveAvailabilitySettings(
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+// --- Damascus Work Sectors & Field Workers ---
+
+export function subscribeWorkSectors(
+  onUpdate: (sectors: WorkSector[], isPersisted: boolean) => void,
+): () => void {
+  return onSnapshot(
+    query(collection(db, 'sectors'), limit(50)),
+    (snap) => {
+      if (snap.empty) {
+        onUpdate(DEFAULT_DAMASCUS_SECTORS, false);
+        return;
+      }
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<WorkSector, 'id'>) }))
+        .sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
+      onUpdate(list, true);
+    },
+    (error) => {
+      console.warn('Sectors snapshot fallback to defaults:', error);
+      onUpdate(DEFAULT_DAMASCUS_SECTORS, false);
+    },
+  );
+}
+
+export async function seedDefaultDamascusSectors(): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    for (const s of DEFAULT_DAMASCUS_SECTORS) {
+      batch.set(doc(db, 'sectors', s.id), {
+        name: s.name,
+        code: s.code,
+        neighborhoods: s.neighborhoods,
+        centerLat: s.centerLat,
+        centerLng: s.centerLng,
+        radiusKm: s.radiusKm,
+        colorHex: s.colorHex,
+        vanCount: s.vanCount,
+        motoCount: s.motoCount,
+        active: s.active,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'sectors');
+  }
+}
+
+export interface SaveWorkSectorInput {
+  id?: string;
+  name: string;
+  code: string;
+  neighborhoods: string;
+  centerLat: number;
+  centerLng: number;
+  radiusKm: number;
+  colorHex: string;
+  vanCount: number;
+  motoCount: number;
+  active: boolean;
+}
+
+export async function saveWorkSector(input: SaveWorkSectorInput): Promise<string> {
+  const cleanName = input.name.trim().slice(0, 100);
+  if (cleanName.length < 2) {
+    throw new Error('يرجى إدخال اسم القطاع (حرفان على الأقل).');
+  }
+  const cleanCode = input.code
+    .toUpperCase()
+    .replace(/[^A-Z0-9\-]/g, '')
+    .trim()
+    .slice(0, 20);
+  if (cleanCode.length < 2) {
+    throw new Error('يرجى إدخال رمز قطاع صحيح مثل SEC-1.');
+  }
+  const cleanNeighborhoods = input.neighborhoods.trim().slice(0, 260);
+  const centerLat = Math.max(-90, Math.min(90, Number(input.centerLat.toFixed(6))));
+  const centerLng = Math.max(-180, Math.min(180, Number(input.centerLng.toFixed(6))));
+  const radiusKm = Math.max(0.5, Math.min(25, Number(Number(input.radiusKm).toFixed(2))));
+  const colorHex = BLUEPRINT_LIMITS.hexPattern.test(input.colorHex)
+    ? input.colorHex.toUpperCase()
+    : SECTOR_COLORS[0];
+  const vanCount = Math.max(0, Math.min(100, Math.round(Number(input.vanCount) || 0)));
+  const motoCount = Math.max(0, Math.min(100, Math.round(Number(input.motoCount) || 0)));
+
+  const sectorId = input.id && BLUEPRINT_LIMITS.idPattern.test(input.id)
+    ? input.id
+    : generateId('sec');
+  const path = `sectors/${sectorId}`;
+  try {
+    await setDoc(doc(db, 'sectors', sectorId), {
+      name: cleanName,
+      code: cleanCode,
+      neighborhoods: cleanNeighborhoods,
+      centerLat,
+      centerLng,
+      radiusKm,
+      colorHex,
+      vanCount,
+      motoCount,
+      active: Boolean(input.active),
+      updatedAt: serverTimestamp(),
+    });
+    return sectorId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteWorkSector(sectorId: string): Promise<void> {
+  const path = `sectors/${sectorId}`;
+  try {
+    await deleteDoc(doc(db, 'sectors', sectorId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchAllWorkersAdmin(): Promise<FieldWorker[]> {
+  const path = 'workers';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(150)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<FieldWorker, 'id'>) }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface SaveFieldWorkerInput {
+  id?: string;
+  name: string;
+  phone: string;
+  unitType: WorkerUnitType;
+  sectorId: string;
+  active: boolean;
+  notes: string;
+  authUid?: string;
+  email?: string;
+  workerRole?: WorkerRoleType;
+  teamName?: string;
+  approved?: boolean;
+  availabilityStatus?: WorkerAvailability;
+  payoutPerWashUsd?: number;
+}
+
+export async function saveFieldWorker(input: SaveFieldWorkerInput): Promise<FieldWorker> {
+  const cleanName = input.name.trim().slice(0, 80);
+  if (cleanName.length < 2) {
+    throw new Error('يرجى إدخال اسم العامل (حرفان على الأقل).');
+  }
+  const normalizedPhone = normalizeSyrianPhone(input.phone);
+  if (!normalizedPhone) {
+    throw new Error(SYRIA_PHONE_ERROR);
+  }
+  const unitType: WorkerUnitType = input.unitType === 'van' ? 'van' : 'moto';
+  const sectorId = input.sectorId.trim();
+  if (!BLUEPRINT_LIMITS.idPattern.test(sectorId)) {
+    throw new Error('يرجى اختيار القطاع المخصص للعامل.');
+  }
+  const notes = input.notes.trim().slice(0, 240);
+  const cleanAuthUid = (input.authUid ?? '').trim();
+  if (cleanAuthUid && !BLUEPRINT_LIMITS.idPattern.test(cleanAuthUid)) {
+    throw new Error('معرّف حساب العامل (UID) غير صالح.');
+  }
+  const cleanEmail = (input.email ?? '').trim().toLowerCase().slice(0, 120);
+  const workerRole: WorkerRoleType =
+    input.workerRole === 'team_leader' || (input.workerRole !== 'solo_worker' && unitType === 'van')
+      ? 'team_leader'
+      : 'solo_worker';
+  const teamName = (input.teamName ?? '').trim().slice(0, 80);
+  const approved = input.approved !== undefined ? Boolean(input.approved) : true;
+  const availabilityStatus: WorkerAvailability =
+    input.availabilityStatus === 'busy' || input.availabilityStatus === 'offline'
+      ? input.availabilityStatus
+      : input.active
+        ? 'available'
+        : 'offline';
+  const payoutRaw = Number(input.payoutPerWashUsd ?? 0);
+  const payoutPerWashUsd = Number.isFinite(payoutRaw)
+    ? Math.max(0, Math.min(500, Math.round(payoutRaw)))
+    : 0;
+
+  const workerId = input.id && BLUEPRINT_LIMITS.idPattern.test(input.id)
+    ? input.id
+    : generateId('wrk');
+  const path = `workers/${workerId}`;
+
+  try {
+    await setDoc(doc(db, 'workers', workerId), {
+      name: cleanName,
+      phone: normalizedPhone,
+      unitType,
+      sectorId,
+      active: Boolean(input.active),
+      notes,
+      authUid: cleanAuthUid,
+      email: cleanEmail,
+      workerRole,
+      teamName,
+      approved,
+      availabilityStatus,
+      payoutPerWashUsd,
+      updatedAt: serverTimestamp(),
+    });
+    const snap = await getDoc(doc(db, 'workers', workerId));
+    return { id: snap.id, ...(snap.data() as Omit<FieldWorker, 'id'>) };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteFieldWorker(workerId: string): Promise<void> {
+  const path = `workers/${workerId}`;
+  try {
+    await deleteDoc(doc(db, 'workers', workerId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminCreateTestBookingForWorker(args: {
+  adminUid: string;
+  worker: FieldWorker;
+  sector?: WorkSector;
+  existingVehicle?: Vehicle;
+}): Promise<string> {
+  const { adminUid, worker, sector, existingVehicle } = args;
+  let vehicleId = existingVehicle?.id ?? '';
+  let rawSnapshot = existingVehicle
+    ? {
+        makeModel: existingVehicle.makeModel,
+        vehicleType: existingVehicle.vehicleType,
+        size: existingVehicle.size,
+        color: existingVehicle.color,
+        colorHex: existingVehicle.colorHex,
+        plateNumber: existingVehicle.plateNumber,
+      }
+    : {
+        makeModel: 'تويوتا كامري',
+        vehicleType: 'sedan' as const,
+        size: 'midsize' as const,
+        color: 'أبيض لؤلؤي',
+        colorHex: '#F3F4F6',
+        plateNumber: 'DAM 1001',
+      };
+
+  const normalizeCarSnapshot = (snap: typeof rawSnapshot) => ({
+    makeModel: (snap.makeModel || 'تويوتا كامري').trim().slice(0, 80),
+    vehicleType: snap.vehicleType,
+    size: snap.size,
+    color: (snap.color || '').trim().length >= 2 ? snap.color.trim().slice(0, 40) : 'أبيض لؤلؤي',
+    colorHex: /^#[0-9A-Fa-f]{6}$/.test(snap.colorHex) ? snap.colorHex : '#F3F4F6',
+    plateNumber: sanitizePlate(snap.plateNumber) || 'DAM 1001',
+  });
+
+  if (!vehicleId) {
+    try {
+      const existingSnap = await getDocs(
+        query(collection(db, 'vehicles'), where('ownerId', '==', adminUid), limit(1)),
+      );
+      if (!existingSnap.empty) {
+        const d = existingSnap.docs[0];
+        const data = d.data() as Omit<Vehicle, 'id'>;
+        vehicleId = d.id;
+        rawSnapshot = {
+          makeModel: data.makeModel,
+          vehicleType: data.vehicleType,
+          size: data.size,
+          color: data.color,
+          colorHex: data.colorHex,
+          plateNumber: data.plateNumber,
+        };
+      } else {
+        const cleanSnap = normalizeCarSnapshot(rawSnapshot);
+        vehicleId = generateId('veh_test');
+        await setDoc(doc(db, 'vehicles', vehicleId), {
+          ownerId: adminUid,
+          nickname: 'سيارة اختبار المهام',
+          makeModel: cleanSnap.makeModel,
+          vehicleType: cleanSnap.vehicleType,
+          size: cleanSnap.size,
+          color: cleanSnap.color,
+          colorHex: cleanSnap.colorHex,
+          plateNumber: cleanSnap.plateNumber,
+          year: 2024,
+          notes: 'سيارة تجريبية لاختبار تطبيق العامل الميداني',
+          isDefault: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'vehicles');
+    }
+  }
+
+  const bookingId = generateId('bkg_wrk');
+  try {
+    const carSnapshot = normalizeCarSnapshot(rawSnapshot);
+    const now = new Date();
+    const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate(),
+    ).padStart(2, '0')}`;
+    const randCode = Math.floor(1000 + Math.random() * 9000);
+    const isVan = worker.unitType === 'van';
+    const sectorName = (sector?.name ?? 'دمشق').trim().slice(0, 100);
+    const rawLat = Number(sector?.centerLat);
+    const rawLng = Number(sector?.centerLng);
+    const carLat = Number.isFinite(rawLat) ? Math.max(-90, Math.min(90, Number(rawLat.toFixed(6)))) : 33.5138;
+    const carLng = Number.isFinite(rawLng) ? Math.max(-180, Math.min(180, Number(rawLng.toFixed(6)))) : 36.2765;
+    const cleanWorkerPhone = normalizeSyrianPhone(worker.phone) ?? '';
+    const cleanWorkerUid = (worker.authUid ?? '').trim();
+    const cleanSectorId = (worker.sectorId ?? '').trim().slice(0, 128);
+    const locationAddress = `${sectorName || 'دمشق'} · موقع تجريبي`.trim().slice(0, 160);
+
+    const payload: Record<string, unknown> = {
+      ownerId: adminUid,
+      vehicleId,
+      confirmationCode: `DC-T${randCode}`,
+      carSnapshot,
+      packageId: isVan ? 'detail' : 'express',
+      packageName: isVan ? 'تنظيف شامل بالبخار' : 'غسيل سريع',
+      addons: [],
+      locationType: 'mobile',
+      locationAddress,
+      date: dateStr,
+      timeSlot: '11:00 ص',
+      durationMinutes: isVan ? 90 : 30,
+      basePrice: isVan ? 98 : 24,
+      sizeSurcharge: 0,
+      addonsTotal: 0,
+      totalPrice: isVan ? 98 : 24,
+      paymentMethod: 'card_at_bay',
+      status: 'assigned',
+      notes: 'مهمة تجريبية لاختبار قبول الطلب ومراحل التنفيذ في تطبيق العامل.',
+      requiredUnitType: isVan ? 'van' : 'moto',
+      sectorId: cleanSectorId,
+      sectorName,
+      carLat,
+      carLng,
+      assignedWorkerId: (worker.id ?? '').slice(0, 128),
+      assignedWorkerUid: BLUEPRINT_LIMITS.idPattern.test(cleanWorkerUid) ? cleanWorkerUid : '',
+      assignedWorkerName: (worker.name ?? '').trim().slice(0, 80),
+      assignedWorkerPhone: cleanWorkerPhone,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'bookings', bookingId), payload);
+    await batch.commit();
+    return bookingId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `bookings/${bookingId}`);
+  }
+}
+
+export async function adminDispatchBookingToWorker(
+  booking: Booking,
+  args: {
+    sectorId: string;
+    sectorName: string;
+    workerId: string;
+    workerUid?: string;
+    workerName: string;
+    workerPhone: string;
+    unitType: WorkerUnitType;
+  },
+): Promise<void> {
+  const normalizedPhone = args.workerPhone.trim()
+    ? normalizeSyrianPhone(args.workerPhone) ?? ''
+    : '';
+  if (args.workerPhone.trim() && !normalizedPhone) {
+    throw new Error(SYRIA_PHONE_ERROR);
+  }
+  const cleanName = args.workerName.trim().slice(0, 80);
+  const cleanWorkerUid = (args.workerUid ?? '').trim();
+  const nextStatus: BookingStatus = booking.status === 'confirmed' ? 'assigned' : booking.status;
+  const notifId = generateId('ntf');
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', booking.id), {
+      status: nextStatus,
+      sectorId: args.sectorId.slice(0, 128),
+      sectorName: args.sectorName.slice(0, 100),
+      assignedWorkerId: args.workerId.slice(0, 128),
+      assignedWorkerUid: cleanWorkerUid && BLUEPRINT_LIMITS.idPattern.test(cleanWorkerUid) ? cleanWorkerUid : '',
+      assignedWorkerName: cleanName,
+      assignedWorkerPhone: normalizedPhone,
+      whatsappDispatchedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', notifId), {
+      recipientId: booking.ownerId,
+      title: `تم تعيين فريق الغسيل · ${booking.confirmationCode}`.slice(0, BLUEPRINT_LIMITS.notifTitleMax),
+      body: `تم توجيه طلبك إلى ${cleanName || 'فريق العمل'} (${getUnitTypeLabel(args.unitType)})${args.sectorName ? ` — ${args.sectorName}` : ''}.`.slice(
+        0,
+        BLUEPRINT_LIMITS.notifBodyMax,
+      ),
+      category: 'status',
+      bookingId: booking.id,
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `bookings/${booking.id}`);
+  }
+}
+
+// --- Staff Field App Operations ---
+
+export function subscribeLinkedWorker(
+  authUid: string,
+  onUpdate: (worker: FieldWorker | null) => void,
+): () => void {
+  const q = query(collection(db, 'workers'), where('authUid', '==', authUid), limit(1));
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (snap.empty) {
+        onUpdate(null);
+        return;
+      }
+      const d = snap.docs[0];
+      onUpdate({ id: d.id, ...(d.data() as Omit<FieldWorker, 'id'>) });
+    },
+    (error) => {
+      console.warn('Linked worker listener notice:', error);
+      onUpdate(null);
+    },
+  );
+}
+
+export function subscribeWorkerAssignedBookings(
+  authUid: string,
+  onUpdate: (bookings: Booking[]) => void,
+): () => void {
+  const q = query(collection(db, 'bookings'), where('assignedWorkerUid', '==', authUid), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<Booking, 'id'>) }))
+        .sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+      onUpdate(sorted);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'bookings');
+    },
+  );
+}
+
+export async function workerUpdateBookingStage(
+  booking: Booking,
+  nextStatus: Exclude<BookingStatus, 'confirmed' | 'assigned' | 'cancelled'>,
+  executionNotes?: string,
+  coords?: { lat: number; lng: number },
+): Promise<void> {
+  const titles: Record<typeof nextStatus, string> = {
+    accepted: 'قبل العامل مهمة غسيل سيارتك',
+    en_route: 'العامل في الطريق إلى سيارتك',
+    arrived: 'وصل العامل إلى موقع سيارتك',
+    in_progress: 'بدأ تنفيذ غسيل سيارتك الآن',
+    completed: 'اكتملت خدمة الغسيل بنجاح',
+  };
+  const bodies: Record<typeof nextStatus, string> = {
+    accepted: `قبل ${booking.assignedWorkerName || 'العامل'} الطلب ${booking.confirmationCode} وجاري التجهيز.`,
+    en_route: `${booking.assignedWorkerName || 'فريق العمل'} في طريقه إلى ${booking.locationAddress}.`,
+    arrived: `وصل ${booking.assignedWorkerName || 'فريق العمل'} إلى موقع سيارتك (${booking.carSnapshot.plateNumber}).`,
+    in_progress: `بدأ غسيل سيارة ${booking.carSnapshot.makeModel} (${booking.packageName}).`,
+    completed: `انتهى غسيل سيارة ${booking.carSnapshot.makeModel}. يمكنك الآن تقييم الخدمة من تطبيقك!`,
+  };
+
+  const updates: Record<string, unknown> = {
+    status: nextStatus,
+    updatedAt: serverTimestamp(),
+  };
+  if (nextStatus === 'accepted') updates.acceptedAt = serverTimestamp();
+  if (nextStatus === 'arrived') updates.arrivedAt = serverTimestamp();
+  if (nextStatus === 'in_progress') updates.startedAt = serverTimestamp();
+  if (nextStatus === 'completed') updates.completedAt = serverTimestamp();
+  if (executionNotes !== undefined) {
+    updates.executionNotes = executionNotes.trim().slice(0, 240);
+  }
+  if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
+    updates.workerLat = Math.max(-90, Math.min(90, Number(coords.lat.toFixed(6))));
+    updates.workerLng = Math.max(-180, Math.min(180, Number(coords.lng.toFixed(6))));
+    updates.workerLocationUpdatedAt = serverTimestamp();
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', booking.id), updates);
+    const notifId = generateId('ntf');
+    batch.set(doc(db, 'notifications', notifId), {
+      recipientId: booking.ownerId,
+      title: titles[nextStatus].slice(0, BLUEPRINT_LIMITS.notifTitleMax),
+      body: bodies[nextStatus].slice(0, BLUEPRINT_LIMITS.notifBodyMax),
+      category: 'status',
+      bookingId: booking.id,
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `bookings/${booking.id}`);
+  }
+}
+
+export async function workerUpdateAvailability(
+  workerId: string,
+  availabilityStatus: WorkerAvailability,
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'workers', workerId), {
+      availabilityStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workers/${workerId}`);
+  }
+}
+
+export async function workerUpdateLocation(
+  workerId: string,
+  lat: number,
+  lng: number,
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'workers', workerId), {
+      currentLat: Math.max(-90, Math.min(90, Number(lat.toFixed(6)))),
+      currentLng: Math.max(-180, Math.min(180, Number(lng.toFixed(6)))),
+      locationUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workers/${workerId}`);
+  }
+}
+
+// --- Saved Customer Addresses ---
+
+export async function fetchSavedAddresses(uid: string): Promise<SavedAddress[]> {
+  try {
+    const q = query(collection(db, 'addresses'), where('ownerId', '==', uid), limit(25));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SavedAddress, 'id'>) }))
+      .sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'addresses');
+  }
+}
+
+export async function saveCustomerAddress(
+  uid: string,
+  input: SavedAddressInput,
+  existingAddresses: SavedAddress[],
+  editingId?: string,
+): Promise<string> {
+  const cleanLabel = input.label.trim().slice(0, 40) || 'عنوان محفوظ';
+  const cleanAddress = input.address.trim().slice(0, 160);
+  if (cleanAddress.length < 2) {
+    throw new Error('يرجى إدخال العنوان أو أقرب معلم.');
+  }
+  const lat = Math.max(-90, Math.min(90, Number(input.lat.toFixed(6))));
+  const lng = Math.max(-180, Math.min(180, Number(input.lng.toFixed(6))));
+  const targetId = editingId && BLUEPRINT_LIMITS.idPattern.test(editingId)
+    ? editingId
+    : generateId('adr');
+  const shouldBeDefault = input.isDefault || existingAddresses.length === 0;
+
+  try {
+    const batch = writeBatch(db);
+    if (shouldBeDefault) {
+      for (const item of existingAddresses) {
+        if (item.id !== targetId && item.isDefault) {
+          batch.update(doc(db, 'addresses', item.id), {
+            isDefault: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    }
+    const ref = doc(db, 'addresses', targetId);
+    const payload = {
+      ownerId: uid,
+      label: cleanLabel,
+      address: cleanAddress,
+      lat,
+      lng,
+      sectorId: (input.sectorId || '').slice(0, 128),
+      sectorName: (input.sectorName || '').slice(0, 100),
+      notes: (input.notes || '').trim().slice(0, 240),
+      isDefault: shouldBeDefault,
+      updatedAt: serverTimestamp(),
+    };
+    if (editingId) {
+      batch.update(ref, payload);
+    } else {
+      batch.set(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return targetId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `addresses/${targetId}`);
+  }
+}
+
+export async function deleteCustomerAddress(addressId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'addresses', addressId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `addresses/${addressId}`);
+  }
+}
+
+// --- Support & Account Deletion Requests ---
+
+export async function fetchMySupportRequests(uid: string): Promise<SupportRequest[]> {
+  try {
+    const q = query(collection(db, 'supportRequests'), where('ownerId', '==', uid), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SupportRequest, 'id'>) }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'supportRequests');
+  }
+}
+
+export async function fetchAllSupportRequestsAdmin(): Promise<SupportRequest[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'supportRequests'), limit(120)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SupportRequest, 'id'>) }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'supportRequests');
+  }
+}
+
+export async function createSupportRequest(args: {
+  uid: string;
+  userName: string;
+  userEmail: string;
+  userPhone?: string;
+  type: SupportRequestType;
+  subject: string;
+  message: string;
+}): Promise<string> {
+  const cleanSubject = args.subject.trim().slice(0, 100);
+  const cleanMessage = args.message.trim().slice(0, 800);
+  if (cleanSubject.length < 2) {
+    throw new Error('يرجى إدخال عنوان الطلب.');
+  }
+  if (cleanMessage.length < 4) {
+    throw new Error('يرجى كتابة تفاصيل الطلب (4 أحرف على الأقل).');
+  }
+  const reqId = generateId('sup');
+  try {
+    await setDoc(doc(db, 'supportRequests', reqId), {
+      ownerId: args.uid,
+      userName: (args.userName || 'عميل').trim().slice(0, 80),
+      userEmail: (args.userEmail || '').trim().slice(0, 120),
+      userPhone: (args.userPhone || '').trim().slice(0, 20),
+      type: args.type,
+      subject: cleanSubject,
+      message: cleanMessage,
+      status: 'open',
+      adminReply: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return reqId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `supportRequests/${reqId}`);
+  }
+}
+
+export async function adminUpdateSupportRequest(
+  request: SupportRequest,
+  status: SupportRequestStatus,
+  adminReply: string,
+): Promise<void> {
+  const cleanReply = adminReply.trim().slice(0, 500);
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'supportRequests', request.id), {
+      status,
+      adminReply: cleanReply,
+      updatedAt: serverTimestamp(),
+    });
+    if (cleanReply.length >= 2) {
+      const notifId = generateId('ntf');
+      batch.set(doc(db, 'notifications', notifId), {
+        recipientId: request.ownerId,
+        title: `رد الإدارة على طلبك: ${request.subject}`.slice(0, BLUEPRINT_LIMITS.notifTitleMax),
+        body: cleanReply.slice(0, BLUEPRINT_LIMITS.notifBodyMax),
+        category: 'system',
+        bookingId: '',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `supportRequests/${request.id}`);
+  }
+}
+
+export async function adminDeleteSupportRequest(requestId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'supportRequests', requestId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `supportRequests/${requestId}`);
+  }
+}
+
+// --- Dynamic Services Catalog & Monthly Plans ---
+
+export function subscribeCatalogSettings(
+  onUpdate: (settings: CatalogSettings) => void,
+): () => void {
+  return onSnapshot(
+    doc(db, 'settings', 'catalog'),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(getDefaultCatalogSettings());
+        return;
+      }
+      const data = snap.data() as Partial<CatalogSettings>;
+      const fallback = getDefaultCatalogSettings();
+      onUpdate({
+        packages: Array.isArray(data.packages) && data.packages.length > 0 ? data.packages : fallback.packages,
+        addons: Array.isArray(data.addons) && data.addons.length > 0 ? data.addons : fallback.addons,
+        monthlyPlans:
+          Array.isArray(data.monthlyPlans) && data.monthlyPlans.length > 0
+            ? data.monthlyPlans
+            : fallback.monthlyPlans,
+        updatedAt: data.updatedAt,
+      });
+    },
+    (error) => {
+      console.warn('Catalog snapshot fallback:', error);
+      onUpdate(getDefaultCatalogSettings());
+    },
+  );
+}
+
+export async function saveCatalogSettings(next: CatalogSettings): Promise<CatalogSettings> {
+  const payload = {
+    packages: next.packages.slice(0, 12),
+    addons: next.addons.slice(0, 20),
+    monthlyPlans: next.monthlyPlans.slice(0, 12),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, 'settings', 'catalog'), payload);
+    return next;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/catalog');
+  }
+}
+
+// --- Bulk Announcement Notification ---
+
+export async function adminSendBulkNotification(args: {
+  recipientIds: string[];
+  title: string;
+  body: string;
+  category: NotificationCategory;
+}): Promise<number> {
+  const uniqueIds = Array.from(new Set(args.recipientIds.filter(Boolean))).slice(0, 200);
+  const title = args.title.trim().slice(0, BLUEPRINT_LIMITS.notifTitleMax);
+  const body = args.body.trim().slice(0, BLUEPRINT_LIMITS.notifBodyMax);
+  if (title.length < 2 || body.length < 2) {
+    throw new Error('أدخل عنوان الإعلان ونص الرسالة.');
+  }
+  if (uniqueIds.length === 0) {
+    throw new Error('لا يوجد عملاء مستلمون.');
+  }
+  try {
+    const batch = writeBatch(db);
+    for (const uid of uniqueIds) {
+      const notifId = generateId('ntf');
+      batch.set(doc(db, 'notifications', notifId), {
+        recipientId: uid,
+        title,
+        body,
+        category: args.category,
+        bookingId: '',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return uniqueIds.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'notifications');
+  }
+}
+
+

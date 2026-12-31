@@ -1,22 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronLeft, MapPin, Plus } from 'lucide-react';
+import { Bike, Check, ChevronLeft, Crosshair, ExternalLink, Lock, MapPin, Plus, Truck } from 'lucide-react';
 import {
   BLUEPRINT_LIMITS,
   buildUpcomingDates,
+  FIXED_STUDIO_ENABLED,
   formatDateReadable,
   formatUsd,
   getPackageOption,
   getSizeOption,
   getTypeOption,
   PAINT_COLORS,
+  resolveRequiredUnitType,
   sanitizePlate,
   STUDIO_LOCATIONS,
   VEHICLE_SIZES,
   VEHICLE_TYPES,
   WASH_ADDONS,
   WASH_PACKAGES,
+  type WashAddon,
+  type WashPackage,
 } from '../lib/catalog.ts';
 import { getBookingTheme } from '../lib/bookingThemes.ts';
+import {
+  UNIT_TYPE_META,
+  buildGoogleMapsUrl,
+  findMatchingSector,
+} from '../lib/sectors.ts';
 import { getAvailableSlotsForDate } from '../services/washService.ts';
 import type {
   AppUser,
@@ -24,15 +33,19 @@ import type {
   LocationType,
   PackageId,
   PaymentMethod,
+  SavedAddress,
   UserProfile,
   Vehicle,
   VehicleFormInput,
   VehicleSize,
   VehicleType,
+  WorkerUnitType,
+  WorkSector,
 } from '../types/models.ts';
 import { BeforeAfterShowcase } from './BeforeAfterShowcase.tsx';
 import { CarSilhouette } from './CarSilhouette.tsx';
 import { ClayIcon } from './ClayIcon.tsx';
+import { DamascusSectorMap } from './DamascusSectorMap.tsx';
 import { DateTimePicker } from './DateTimePicker.tsx';
 import { HeroBannerSlider } from './HeroBannerSlider.tsx';
 import { WashWeatherWidget } from './WashWeatherWidget.tsx';
@@ -42,6 +55,10 @@ interface BookingViewProps {
   profile: UserProfile | null;
   vehicles: Vehicle[];
   availability: AvailabilitySettings;
+  sectors: WorkSector[];
+  catalogPackages?: WashPackage[];
+  catalogAddons?: WashAddon[];
+  savedAddresses?: SavedAddress[];
   preselectedVehicleId?: string | null;
   onClearPreselect?: () => void;
   onSignIn: () => void;
@@ -56,6 +73,11 @@ interface BookingViewProps {
     timeSlot: string;
     paymentMethod: PaymentMethod;
     notes: string;
+    requiredUnitType: WorkerUnitType;
+    sectorId?: string;
+    sectorName?: string;
+    carLat?: number;
+    carLng?: number;
   }) => Promise<{ confirmationCode: string }>;
   onGoToBookings: () => void;
   onGoToCard: () => void;
@@ -79,6 +101,10 @@ export function BookingView({
   profile,
   vehicles,
   availability,
+  sectors,
+  catalogPackages,
+  catalogAddons,
+  savedAddresses = [],
   preselectedVehicleId,
   onClearPreselect,
   onSignIn,
@@ -86,6 +112,8 @@ export function BookingView({
   onGoToBookings,
   onGoToCard,
 }: BookingViewProps) {
+  const packagesList = catalogPackages && catalogPackages.length > 0 ? catalogPackages : WASH_PACKAGES;
+  const addonsList = catalogAddons && catalogAddons.length > 0 ? catalogAddons : WASH_ADDONS;
   const formRef = useRef<HTMLDivElement | null>(null);
   const upcomingDates = useMemo(() => buildUpcomingDates(10), []);
 
@@ -94,9 +122,14 @@ export function BookingView({
   const [inlineCar, setInlineCar] = useState<VehicleFormInput>(DEFAULT_INLINE_CAR);
   const [packageId, setPackageId] = useState<PackageId>('signature');
   const [addonIds, setAddonIds] = useState<string[]>([]);
-  const [locationType, setLocationType] = useState<LocationType>('studio');
+  const [locationType, setLocationType] = useState<LocationType>(FIXED_STUDIO_ENABLED ? 'studio' : 'mobile');
   const [studioId, setStudioId] = useState<string>(STUDIO_LOCATIONS[0].id);
   const [mobileAddress, setMobileAddress] = useState<string>('');
+  const [carLocation, setCarLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [manualSectorId, setManualSectorId] = useState<string>('');
+  const [gpsLoading, setGpsLoading] = useState(false);
+  const [gpsError, setGpsError] = useState('');
+  const [mapFocusTarget, setMapFocusTarget] = useState<{ lat: number; lng: number; zoom?: number; key: number } | null>(null);
   const [date, setDate] = useState<string>(upcomingDates[0].iso);
   const availableSlots = useMemo(
     () => getAvailableSlotsForDate(availability, date),
@@ -161,14 +194,35 @@ export function BookingView({
     };
   }, [carMode, vehicles, selectedVehicleId, inlineCar]);
 
-  const selectedPkg = getPackageOption(packageId);
+  const selectedPkg = packagesList.find((p) => p.id === packageId) ?? getPackageOption(packageId);
+  const requiredUnitType = useMemo(
+    () => resolveRequiredUnitType(packageId, addonIds),
+    [packageId, addonIds],
+  );
+  const upgradedByAddon = selectedPkg.requiredUnitType === 'moto' && requiredUnitType === 'van';
+  const unitMeta = UNIT_TYPE_META[requiredUnitType];
+
+  const activeSectors = useMemo(() => sectors.filter((s) => s.active), [sectors]);
+  const sectorMatch = useMemo(() => {
+    if (carLocation) {
+      return findMatchingSector(carLocation.lat, carLocation.lng, sectors);
+    }
+    return null;
+  }, [carLocation, sectors]);
+
+  const resolvedSector = useMemo(() => {
+    if (sectorMatch) return sectorMatch.sector;
+    if (manualSectorId) return activeSectors.find((s) => s.id === manualSectorId) ?? null;
+    return activeSectors[0] ?? null;
+  }, [sectorMatch, manualSectorId, activeSectors]);
+
   const activeTheme = getBookingTheme(packageId);
   const sizeInfo = getSizeOption(activeVehicle.size);
   const typeInfo = getTypeOption(activeVehicle.vehicleType);
 
   const selectedAddons = useMemo(
-    () => WASH_ADDONS.filter((a) => addonIds.includes(a.id)),
-    [addonIds],
+    () => addonsList.filter((a) => addonIds.includes(a.id)),
+    [addonIds, addonsList],
   );
   const addonsTotal = selectedAddons.reduce((sum, a) => sum + a.price, 0);
   const addonsDuration = selectedAddons.reduce((sum, a) => sum + a.durationMinutes, 0);
@@ -179,7 +233,35 @@ export function BookingView({
   const totalDue = effectivePayment === 'wash_card' ? addonsTotal : selectedPkg.price + sizeInfo.surcharge + addonsTotal;
 
   const selectedStudio = STUDIO_LOCATIONS.find((s) => s.id === studioId) ?? STUDIO_LOCATIONS[0];
-  const resolvedAddress = locationType === 'studio' ? `${selectedStudio.name} · ${selectedStudio.address}` : mobileAddress.trim();
+  const resolvedAddress =
+    locationType === 'studio' && FIXED_STUDIO_ENABLED
+      ? `${selectedStudio.name} · ${selectedStudio.address}`
+      : mobileAddress.trim() || (resolvedSector ? `${resolvedSector.name}` : '');
+
+  const handleUseGpsLocation = () => {
+    setGpsError('');
+    if (!navigator.geolocation) {
+      setGpsError('المتصفح لا يدعم تحديد الموقع التلقائي. يمكنك الضغط على الخريطة مباشرة.');
+      return;
+    }
+    setGpsLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const next = {
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+        };
+        setCarLocation(next);
+        setMapFocusTarget({ lat: next.lat, lng: next.lng, zoom: 15, key: Date.now() });
+        setGpsLoading(false);
+      },
+      () => {
+        setGpsError('تعذر الحصول على موقعك الحالي. تأكد من السماح بصلاحية الموقع أو حدد سيارتك على الخريطة.');
+        setGpsLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000 },
+    );
+  };
 
   const toggleAddon = (id: string) => {
     setAddonIds((prev) => {
@@ -217,8 +299,12 @@ export function BookingView({
       return;
     }
 
-    if (locationType === 'mobile' && mobileAddress.trim().length < 5) {
-      setError('أدخل عنوان المنزل أو موقف السيارة لخدمة الغسيل المتنقل.');
+    if (!carLocation) {
+      setError('يرجى تحديد موقع سيارتك على الخريطة أو عبر زر GPS قبل التأكيد.');
+      return;
+    }
+    if (mobileAddress.trim().length < 4) {
+      setError('أدخل عنواناً أو علامة مميزة لموقع السيارة (الحي، الشارع، رقم البناء).');
       return;
     }
     if (availableSlots.length === 0 || !timeSlot || !availableSlots.includes(timeSlot)) {
@@ -240,12 +326,17 @@ export function BookingView({
             : undefined,
         packageId,
         addonIds,
-        locationType,
+        locationType: 'mobile',
         locationAddress: resolvedAddress,
         date,
         timeSlot,
         paymentMethod: effectivePayment,
         notes,
+        requiredUnitType,
+        sectorId: resolvedSector?.id,
+        sectorName: resolvedSector?.name,
+        carLat: carLocation?.lat,
+        carLng: carLocation?.lng,
       });
       setConfirmedCode(result.confirmationCode);
       setAddonIds([]);
@@ -266,7 +357,7 @@ export function BookingView({
           </div>
           <h1 className="text-2xl font-bold text-[#0F2130] mt-5">تم تأكيد الموعد بنجاح</h1>
           <p className="text-sm text-[#4B6175] mt-2">
-            تم حجز موعد الغسيل الخاص بك. اعرض رمز التأكيد عند الوصول إلى المسار.
+            تم استلام حجزك وسيتم توجيه {unitMeta.label} إلى موقع سيارتك عبر واتساب من قبل الإدارة.
           </p>
 
           <div className="mt-6 clay-inset rounded-2xl p-5 text-start space-y-2.5">
@@ -287,9 +378,19 @@ export function BookingView({
               </span>
             </div>
             <div className="flex items-center justify-between text-sm">
-              <span className="text-[#4B6175]">الباقة</span>
-              <span className="font-medium text-[#0F2130]">{selectedPkg.name}</span>
+              <span className="text-[#4B6175]">الباقة والفريق</span>
+              <span className="font-medium text-[#0F2130] text-end">
+                {selectedPkg.name} · {unitMeta.shortLabel}
+              </span>
             </div>
+            {resolvedSector && (
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-[#4B6175]">القطاع</span>
+                <span className="font-medium text-[#0F2130] truncate max-w-[65%] text-end">
+                  {resolvedSector.name}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="mt-6 flex flex-col sm:flex-row gap-3">
@@ -584,9 +685,9 @@ export function BookingView({
               <div className="flex items-center gap-3">
                 <ClayIcon name="wash" size="lg" elevated />
                 <div>
-                  <h2 className="text-xl font-semibold text-[#0F2130]">02. باقة الغسيل</h2>
+                  <h2 className="text-xl font-semibold text-[#0F2130]">02. باقة الغسيل ونوع الفريق</h2>
                   <p className="text-sm text-[#4B6175] mt-0.5">
-                    اختر مستوى العناية المناسب؛ تتناغم ألوان الواجهة مع الباقة المختارة.
+                    الغسيل السريع عبر دراجة نارية، والغسلات العميقة بالبخار والأجهزة عبر سيارة مجهزة.
                   </p>
                 </div>
               </div>
@@ -601,8 +702,33 @@ export function BookingView({
               </div>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="clay-card-sm rounded-2xl p-3.5 flex items-start gap-3">
+                <span className="w-9 h-9 rounded-xl bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0">
+                  <Bike className="w-5 h-5" />
+                </span>
+                <div>
+                  <p className="font-bold text-[#0F2130]">فريق الدراجة النارية (غسيل سهل)</p>
+                  <p className="text-[#4B6175] mt-0.5">
+                    غسيل خارجي سريع فقط أو داخلي وخارجي سريع بأقل وقت انتظار.
+                  </p>
+                </div>
+              </div>
+              <div className="clay-card-sm rounded-2xl p-3.5 flex items-start gap-3">
+                <span className="w-9 h-9 rounded-xl bg-[#FEF3C7] text-[#92400E] flex items-center justify-center shrink-0">
+                  <Truck className="w-5 h-5" />
+                </span>
+                <div>
+                  <p className="font-bold text-[#0F2130]">سيارة الخدمة المجهزة (بخار وأجهزة)</p>
+                  <p className="text-[#4B6175] mt-0.5">
+                    للغسلات المعقدة، التنظيف العميق بالبخار، التلميع والسيراميك.
+                  </p>
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-              {WASH_PACKAGES.map((pkg) => {
+              {packagesList.map((pkg) => {
                 const active = packageId === pkg.id;
                 const pkgTheme = getBookingTheme(pkg.id);
                 return (
@@ -631,11 +757,16 @@ export function BookingView({
                         className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.045]"
                       />
                       <div
-                        className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/45 via-black/15 to-transparent"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/50 via-black/15 to-transparent"
                         aria-hidden="true"
                       />
-                      <span className="pointer-events-none absolute bottom-2.5 start-3 text-[11px] font-semibold text-white/95 drop-shadow-xs">
-                        {pkgTheme.periodTag}
+                      <span className="pointer-events-none absolute bottom-2.5 start-3 inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/95 drop-shadow-xs">
+                        {pkg.requiredUnitType === 'van' ? (
+                          <Truck className="w-3.5 h-3.5" />
+                        ) : (
+                          <Bike className="w-3.5 h-3.5" />
+                        )}
+                        <span>{pkg.unitLabel}</span>
                       </span>
                       {active && (
                         <span
@@ -692,7 +823,7 @@ export function BookingView({
               <p className="text-sm text-[#4B6175] mt-0.5">أضف لمسات عناية متخصصة لسيارتك.</p>
             </div>
             <div className="clay-card rounded-[24px] p-2 space-y-1.5">
-              {WASH_ADDONS.map((addon) => {
+              {addonsList.map((addon) => {
                 const checked = addonIds.includes(addon.id);
                 return (
                   <button
@@ -714,7 +845,17 @@ export function BookingView({
                       </span>
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-[#0F2130] truncate">{addon.name}</p>
-                        <p className="text-xs text-[#4B6175] tabular-nums">+{addon.durationMinutes} دقيقة</p>
+                        <p className="text-xs text-[#4B6175] tabular-nums flex items-center gap-2 mt-0.5">
+                          <span>+{addon.durationMinutes} دقيقة</span>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={
+                              addon.requiredUnitType === 'van' ? 'text-[#92400E] font-medium' : 'text-[#0369A1]'
+                            }
+                          >
+                            {addon.requiredUnitType === 'van' ? 'تتطلب سيارة مجهزة بالبخار' : 'متاحة مع الدراجة النارية'}
+                          </span>
+                        </p>
                       </div>
                     </div>
                     <span
@@ -728,6 +869,15 @@ export function BookingView({
                 );
               })}
             </div>
+            {upgradedByAddon && (
+              <div className="flex items-start gap-2.5 rounded-2xl bg-[#FEF3C7] text-[#92400E] px-4 py-3 text-xs font-medium">
+                <Truck className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  لأنك اخترت إضافة تحتاج أجهزة متخصصة، سيتم ترقية طلبك تلقائياً إلى{' '}
+                  <strong>سيارة الخدمة المجهزة بالبخار والأدوات</strong>.
+                </span>
+              </div>
+            )}
           </section>
 
           {/* Step 4: Location, Date & Time */}
@@ -736,73 +886,225 @@ export function BookingView({
               <div className="flex items-center gap-3">
                 <ClayIcon name="calendar" size="lg" elevated />
                 <div>
-                  <h2 className="text-xl font-semibold text-[#0F2130]">04. الوقت والمكان</h2>
+                  <h2 className="text-xl font-semibold text-[#0F2130]">04. موقع السيارة والوقت</h2>
                   <p className="text-sm text-[#4B6175] mt-0.5">
-                    اختر زيارة أحد فروع <bdi dir="ltr">Dar &amp; Car</bdi> أو اطلب الغسيل المتنقل أمام منزلك.
+                    حدد لوكيشن سيارتك داخل أحد قطاعات دمشق ليصلك الفريق المختص.
                   </p>
                 </div>
               </div>
-              <div className="inline-flex items-center p-1 clay-inset rounded-xl">
+              <div className="inline-flex items-center p-1 clay-inset rounded-xl gap-1">
                 <button
                   type="button"
-                  onClick={() => setLocationType('studio')}
-                  className={`min-h-[38px] px-3.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
-                    locationType === 'studio' ? 'bg-white theme-accent-text shadow-xs' : 'text-[#4B6175]'
+                  disabled={!FIXED_STUDIO_ENABLED}
+                  onClick={() => {
+                    if (FIXED_STUDIO_ENABLED) setLocationType('studio');
+                  }}
+                  title={FIXED_STUDIO_ENABLED ? 'احجز داخل الفرع' : 'لا يوجد مركز ثابت حالياً'}
+                  className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 text-xs font-semibold rounded-lg whitespace-nowrap ${
+                    FIXED_STUDIO_ENABLED
+                      ? locationType === 'studio'
+                        ? 'bg-white theme-accent-text shadow-xs cursor-pointer'
+                        : 'text-[#4B6175] cursor-pointer'
+                      : 'text-[#94A3B8] opacity-75 cursor-not-allowed'
                   }`}
                 >
-                  داخل الفرع
+                  {!FIXED_STUDIO_ENABLED && <Lock className="w-3 h-3" />}
+                  <span>داخل الفرع</span>
+                  {!FIXED_STUDIO_ENABLED && (
+                    <span className="text-[10px] font-medium bg-[#E2E8F0] text-[#475569] px-1.5 py-0.5 rounded">
+                      معطل حالياً
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={() => setLocationType('mobile')}
                   className={`min-h-[38px] px-3.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
-                    locationType === 'mobile' ? 'bg-white theme-accent-text shadow-xs' : 'text-[#4B6175]'
+                    locationType === 'mobile' || !FIXED_STUDIO_ENABLED
+                      ? 'bg-white theme-accent-text shadow-xs'
+                      : 'text-[#4B6175]'
                   }`}
                 >
-                  غسيل متنقل
+                  غسيل متنقل (لموقع سيارتك)
                 </button>
               </div>
             </div>
 
-            {locationType === 'studio' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {STUDIO_LOCATIONS.map((loc) => {
-                  const active = studioId === loc.id;
-                  return (
-                    <button
-                      key={loc.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setStudioId(loc.id)}
-                      className={`text-start p-4 rounded-2xl transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pkg-accent)] ${
-                        active ? 'theme-card-active' : 'clay-card-sm hover:-translate-y-0.5'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 text-sm font-semibold text-[#0F2130]">
-                        <MapPin className={`w-4 h-4 shrink-0 ${active ? 'theme-accent-text' : 'text-[#64748B]'}`} />
-                        <span className="truncate">{loc.name}</span>
-                      </div>
-                      <p className="text-xs text-[#4B6175] mt-1.5 leading-snug">{loc.address}</p>
-                      <p className="text-xs text-[#4B6175] mt-1 tabular-nums">{loc.hours}</p>
-                    </button>
-                  );
-                })}
+            {!FIXED_STUDIO_ENABLED && (
+              <div className="flex items-start gap-2.5 rounded-2xl bg-[#EEF4F9] border border-[#DCE6F0] px-4 py-3 text-xs text-[#33495C]">
+                <MapPin className="w-4 h-4 text-[#0D5C75] shrink-0 mt-0.5" />
+                <span>
+                  لا يوجد مركز غسيل ثابت حالياً — خيار الحجز داخل الفرع معطل مؤقتاً، وجميع الحجوزات تتم عبر{' '}
+                  <strong>الخدمة المتنقلة إلى موقع سيارتك</strong> في قطاعات دمشق.
+                </span>
               </div>
-            ) : (
-              <label className="block animate-booking-in">
+            )}
+
+            {/* Car Location Interactive Map & Damascus Sectors */}
+            <div className="clay-card rounded-[26px] p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div>
+                  <h3 className="text-sm font-bold text-[#0F2130]">حدد موقع سيارتك (اللوكيشن)</h3>
+                  <p className="text-xs text-[#4B6175] mt-0.5">
+                    اضغط على زر تحديد الموقع التلقائي أو انقر على الخريطة لوضع دبوس السيارة.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={gpsLoading}
+                  onClick={handleUseGpsLocation}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl clay-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  <Crosshair className={`w-4 h-4 ${gpsLoading ? 'animate-spin' : ''}`} />
+                  <span>{gpsLoading ? 'جاري تحديد الموقع...' : 'تحديد موقعي (GPS)'}</span>
+                </button>
+              </div>
+
+              {gpsError && (
+                <p className="text-xs text-[#991B1B] bg-[#FEF2F2] rounded-xl px-3.5 py-2">{gpsError}</p>
+              )}
+
+              {savedAddresses.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold text-[#4B6175]">
+                    عناوينك المحفوظة — اضغط للاختيار السريع:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {savedAddresses.map((addr) => (
+                      <button
+                        key={addr.id}
+                        type="button"
+                        onClick={() => {
+                          setCarLocation({ lat: addr.lat, lng: addr.lng });
+                          setMobileAddress(addr.address);
+                          if (addr.sectorId) setManualSectorId(addr.sectorId);
+                          setMapFocusTarget({ lat: addr.lat, lng: addr.lng, zoom: 15, key: Date.now() });
+                          setGpsError('');
+                        }}
+                        className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-xl text-xs font-semibold border border-[#0D5C75]/30 bg-[#EEF6F9] text-[#0D5C75] hover:bg-[#DFF0F5] cursor-pointer"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>{addr.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Sector Jump Chips */}
+              {activeSectors.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold text-[#4B6175]">
+                    قطاعات العمل في دمشق ({activeSectors.length}) — اضغط للانتقال السريع:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {activeSectors.map((sector) => {
+                      const isMatched = resolvedSector?.id === sector.id;
+                      const unitCount = requiredUnitType === 'van' ? sector.vanCount : sector.motoCount;
+                      return (
+                        <button
+                          key={sector.id}
+                          type="button"
+                          onClick={() => {
+                            setManualSectorId(sector.id);
+                            setMapFocusTarget({
+                              lat: sector.centerLat,
+                              lng: sector.centerLng,
+                              zoom: 13.5,
+                              key: Date.now(),
+                            });
+                          }}
+                          className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                            isMatched
+                              ? 'bg-[#0D1B24] text-white border-[#0D1B24]'
+                              : 'bg-white text-[#0F2130] border-[#DCE6F0] hover:border-[#0D5C75]/50'
+                          }`}
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: sector.colorHex }}
+                          />
+                          <span>{sector.name.replace(/^القطاع\s+\d+:\s*/, '')}</span>
+                          <span className={`text-[10px] tabular-nums ${isMatched ? 'text-white/75' : 'text-[#4B6175]'}`}>
+                            ({unitCount} {requiredUnitType === 'van' ? 'سيارة' : 'دراجة'})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <DamascusSectorMap
+                mode="customer"
+                sectors={sectors}
+                selectedSectorId={resolvedSector?.id ?? null}
+                carLocation={carLocation}
+                focusTarget={mapFocusTarget}
+                onMapClick={(lat, lng) => {
+                  setCarLocation({
+                    lat: Number(lat.toFixed(6)),
+                    lng: Number(lng.toFixed(6)),
+                  });
+                  setGpsError('');
+                }}
+                heightClass="h-[300px] sm:h-[340px]"
+              />
+
+              {/* Live Sector Coverage Status */}
+              {carLocation ? (
+                <div
+                  className={`rounded-2xl p-3.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                    sectorMatch?.insideCoverage
+                      ? 'bg-[#DCFCE7] text-[#14532D]'
+                      : 'bg-[#FEF3C7] text-[#92400E]'
+                  }`}
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="font-bold">
+                      {sectorMatch?.insideCoverage
+                        ? `داخل نطاق تغطية: ${sectorMatch.sector.name}`
+                        : sectorMatch
+                          ? `خارج حدود الدائرة مباشرة — أقرب قطاع: ${sectorMatch.sector.name} (${sectorMatch.distanceKm.toFixed(1)} كم)`
+                          : 'تم حفظ إحداثيات موقع السيارة'}
+                    </p>
+                    {sectorMatch && (
+                      <p className="text-[11px] opacity-90 tabular-nums">
+                        المتاح في القطاع: {sectorMatch.sector.vanCount} سيارة مجهزة · {sectorMatch.sector.motoCount} دراجة نارية
+                        {' · '}إحداثيات: <span dir="ltr" className="font-mono">{carLocation.lat.toFixed(5)}, {carLocation.lng.toFixed(5)}</span>
+                      </p>
+                    )}
+                  </div>
+                  <a
+                    href={buildGoogleMapsUrl(carLocation.lat, carLocation.lng)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/80 text-[#0F2130] font-semibold hover:bg-white shrink-0"
+                  >
+                    <span>معاينة الموقع</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              ) : (
+                <p className="text-xs text-[#4B6175] bg-[#F4F8FB] rounded-xl px-3.5 py-2.5">
+                  لم يتم تحديد موقع السيارة بعد. انقر في أي مكان على خريطة دمشق أو اضغط «تحديد موقعي (GPS)».
+                </p>
+              )}
+
+              <label className="block">
                 <span className="block text-sm font-medium text-[#0F2130] mb-1.5">
-                  عنوان المنزل أو موقف السيارة
+                  العنوان التفصيلي / أقرب علامة مميزة
                 </span>
                 <input
                   type="text"
                   maxLength={BLUEPRINT_LIMITS.addressMax}
-                  placeholder="اسم الحي، الشارع، رقم المبنى أو الفيلا"
+                  placeholder="مثال: المزة، شارع الفيلات الغربية، مقابل حديقة الجلاء، بناء رقم 12"
                   value={mobileAddress}
                   onChange={(e) => setMobileAddress(e.target.value)}
                   className="w-full min-h-[46px] px-3.5 rounded-xl border border-[#DCE6F0] bg-white text-sm text-[#0F2130] focus:outline-none focus:border-[var(--pkg-accent)]"
                 />
               </label>
-            )}
+            </div>
 
             {/* Harmonized Date Scroller & Time-Period Grouped Slots */}
             <div className="clay-card rounded-[26px] p-4 sm:p-5">
@@ -886,6 +1188,27 @@ export function BookingView({
                 <span>{formatDateReadable(date)} · {timeSlot || 'غير متاح'}</span>
                 <span className="tabular-nums">{totalDuration} دقيقة</span>
               </div>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#DCE6F0]/70 text-xs">
+                <span className="text-[#4B6175]">نوع الفريق</span>
+                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold ${unitMeta.badgeClass}`}>
+                  {requiredUnitType === 'van' ? <Truck className="w-3 h-3" /> : <Bike className="w-3 h-3" />}
+                  <span>{unitMeta.shortLabel}</span>
+                </span>
+              </div>
+              {resolvedSector && (
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[#4B6175]">القطاع</span>
+                  <span className="font-medium text-[#0F2130] truncate max-w-[65%] text-end">
+                    {resolvedSector.name.replace(/^القطاع\s+\d+:\s*/, '')}
+                  </span>
+                </div>
+              )}
+              {carLocation && (
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[#4B6175]">موقع السيارة</span>
+                  <span className="font-semibold text-[#15803D]">تم التحديد ✓</span>
+                </div>
+              )}
             </div>
 
             {/* Payment Option */}

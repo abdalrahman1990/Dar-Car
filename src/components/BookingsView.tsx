@@ -1,21 +1,28 @@
 import { useMemo, useState } from 'react';
-import { Check, Pencil, Star, X } from 'lucide-react';
+import { Bike, Check, ExternalLink, MapPin, Pencil, Star, Truck, X } from 'lucide-react';
 import { ClayIcon } from './ClayIcon.tsx';
 import { DateTimePicker } from './DateTimePicker.tsx';
 import { WashReviewModal } from './WashReviewModal.tsx';
+import {
+  BOOKING_TIMELINE_STEPS,
+  getStatusMeta,
+  isActiveBookingStatus,
+} from '../lib/bookingStatus.ts';
 import {
   buildUpcomingDates,
   formatDateReadable,
   formatUsd,
   getSizeOption,
   getTypeOption,
+  resolveRequiredUnitType,
 } from '../lib/catalog.ts';
+import { UNIT_TYPE_META, buildGoogleMapsUrl } from '../lib/sectors.ts';
+import { formatSyrianPhone } from '../lib/syriaPhone.ts';
 import { getAvailableSlotsForDate } from '../services/washService.ts';
 import type {
   AppUser,
   AvailabilitySettings,
   Booking,
-  BookingStatus,
   WashReview,
   WashReviewInput,
 } from '../types/models.ts';
@@ -42,19 +49,6 @@ interface BookingsViewProps {
 }
 
 type FilterKey = 'upcoming' | 'completed' | 'cancelled';
-
-function statusLabel(status: BookingStatus): string {
-  switch (status) {
-    case 'confirmed':
-      return 'مؤكد';
-    case 'in_progress':
-      return 'في المسار';
-    case 'completed':
-      return 'مكتمل';
-    case 'cancelled':
-      return 'ملغي';
-  }
-}
 
 export function BookingsView({
   user,
@@ -94,7 +88,7 @@ export function BookingsView({
 
   const filtered = useMemo(() => {
     return bookings.filter((b) => {
-      if (filter === 'upcoming') return b.status === 'confirmed' || b.status === 'in_progress';
+      if (filter === 'upcoming') return isActiveBookingStatus(b.status);
       if (filter === 'completed') return b.status === 'completed';
       return b.status === 'cancelled';
     });
@@ -208,7 +202,7 @@ export function BookingsView({
           </h2>
           <p className="text-sm text-[#4B6175] mt-1">
             {filter === 'upcoming'
-              ? 'احجز موعداً في الفرع أو غسيلاً متنقلاً متى ما احتاجت سيارتك للتألق.'
+              ? 'احجز خدمة الغسيل المتنقل لموقع سيارتك في دمشق متى ما احتاجت للتألق.'
               : `ستظهر هنا مواعيدك ${filterLabels[filter]}.`}
           </p>
           {filter === 'upcoming' && (
@@ -225,6 +219,7 @@ export function BookingsView({
         <div className="space-y-4">
           {filtered.map((b) => {
             const confirmingCancel = confirmCancelId === b.id;
+            const statusMeta = getStatusMeta(b.status);
             return (
               <article
                 key={b.id}
@@ -232,11 +227,13 @@ export function BookingsView({
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-xs text-[#4B6175] tabular-nums">
-                      {statusLabel(b.status)} ·{' '}
-                      <span dir="ltr" className="font-mono text-[#0F2130]">{b.confirmationCode}</span>
-                    </p>
-                    <h2 className="text-lg font-semibold text-[#0F2130] mt-1">{b.packageName}</h2>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className={`px-2 py-0.5 rounded-md font-semibold ${statusMeta.bgClass} ${statusMeta.textClass}`}>
+                        {statusMeta.label}
+                      </span>
+                      <span dir="ltr" className="font-mono text-[#0F2130] tabular-nums">{b.confirmationCode}</span>
+                    </div>
+                    <h2 className="text-lg font-semibold text-[#0F2130] mt-1.5">{b.packageName}</h2>
                     <p className="text-sm text-[#4B6175] mt-0.5 tabular-nums">
                       {formatDateReadable(b.date)} · {b.timeSlot} · {b.durationMinutes} دقيقة
                     </p>
@@ -269,15 +266,89 @@ export function BookingsView({
                   <span dir="ltr" className="font-mono text-[#0F2130]">{b.carSnapshot.plateNumber}</span>
                 </div>
 
+                {(() => {
+                  const unitType = b.requiredUnitType ?? resolveRequiredUnitType(b.packageId, b.addons);
+                  const unitMeta = UNIT_TYPE_META[unitType];
+                  const mapsUrl = buildGoogleMapsUrl(b.carLat, b.carLng);
+                  return (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold ${unitMeta.badgeClass}`}>
+                        {unitType === 'van' ? <Truck className="w-3.5 h-3.5" /> : <Bike className="w-3.5 h-3.5" />}
+                        <span>{unitMeta.shortLabel}</span>
+                      </span>
+                      {b.sectorName && (
+                        <span className="px-2.5 py-1 rounded-lg bg-[#EEF4F9] text-[#0F2130] font-medium">
+                          {b.sectorName}
+                        </span>
+                      )}
+                      {mapsUrl && (
+                        <a
+                          href={mapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DFF0F5] text-[#0D5C75] font-semibold hover:bg-[#CDE5ED]"
+                        >
+                          <MapPin className="w-3.5 h-3.5" />
+                          <span>موقع السيارة</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                      {b.assignedWorkerName && (
+                        <span className="px-2.5 py-1 rounded-lg bg-[#DCFCE7] text-[#15803D] font-semibold">
+                          الفريق المعيّن: {b.assignedWorkerName}
+                          {b.assignedWorkerPhone ? ` (${formatSyrianPhone(b.assignedWorkerPhone)})` : ''}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {isActiveBookingStatus(b.status) && (
+                  <div className="pt-2">
+                    <div className="grid grid-cols-6 gap-1.5">
+                      {BOOKING_TIMELINE_STEPS.map((step) => {
+                        const reached = statusMeta.stepIndex >= step.stepIndex;
+                        const current = statusMeta.stepIndex === step.stepIndex;
+                        return (
+                          <div key={step.stepIndex} className="space-y-1 text-center">
+                            <div
+                              className={`h-1.5 rounded-full transition-all ${
+                                reached ? 'bg-[#0D5C75]' : 'bg-[#DCE6F0]'
+                              } ${current ? 'ring-2 ring-[#0D5C75]/25' : ''}`}
+                            />
+                            <span
+                              className={`block text-[10px] truncate ${
+                                current
+                                  ? 'font-bold text-[#0D5C75]'
+                                  : reached
+                                    ? 'font-medium text-[#0F2130]'
+                                    : 'text-[#64748B]'
+                              }`}
+                            >
+                              {step.label}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <p className="text-xs text-[#4B6175]">
                   {b.locationType === 'studio' ? 'داخل الفرع' : 'غسيل متنقل'} · {b.locationAddress}
                 </p>
 
                 {b.notes && <p className="text-xs text-[#4B6175]">ملاحظة: {b.notes}</p>}
 
-                {(b.status === 'confirmed' || b.status === 'in_progress') && (
+                {b.executionNotes && (
+                  <p className="text-xs text-[#0D5C75] bg-[#EEF6F9] rounded-xl px-3 py-2">
+                    ملاحظة الفريق الميداني: {b.executionNotes}
+                  </p>
+                )}
+
+                {isActiveBookingStatus(b.status) && (
                   <div className="pt-2 flex flex-wrap items-center gap-2">
-                    {b.status === 'confirmed' && (
+                    {(b.status === 'confirmed' || b.status === 'assigned') && (
                       <button
                         type="button"
                         onClick={() => openReschedule(b)}
@@ -298,7 +369,7 @@ export function BookingsView({
                       <Check className="w-3.5 h-3.5" />
                       <span>تم الإنجاز</span>
                     </button>
-                    {b.status === 'confirmed' && (
+                    {(b.status === 'confirmed' || b.status === 'assigned') && (
                       <button
                         type="button"
                         onClick={() => setConfirmCancelId(confirmingCancel ? null : b.id)}

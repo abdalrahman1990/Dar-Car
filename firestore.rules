@@ -62,8 +62,8 @@ service cloud.firestore {
 
     function isValidPermissionsList(perms) {
       return perms is list
-        && perms.size() <= 6
-        && perms.hasOnly(['view_overview', 'manage_bookings', 'manage_customers', 'manage_schedule', 'send_alerts', 'manage_roles']);
+        && perms.size() <= 7
+        && perms.hasOnly(['view_overview', 'manage_bookings', 'manage_customers', 'manage_sectors', 'manage_schedule', 'send_alerts', 'manage_roles']);
     }
 
     function isValidOptionalRole(data) {
@@ -275,6 +275,24 @@ service cloud.firestore {
           'paymentMethod',
           'status',
           'notes',
+          'requiredUnitType',
+          'sectorId',
+          'sectorName',
+          'carLat',
+          'carLng',
+          'assignedWorkerId',
+          'assignedWorkerUid',
+          'assignedWorkerName',
+          'assignedWorkerPhone',
+          'whatsappDispatchedAt',
+          'acceptedAt',
+          'arrivedAt',
+          'startedAt',
+          'completedAt',
+          'executionNotes',
+          'workerLat',
+          'workerLng',
+          'workerLocationUpdatedAt',
           'createdAt',
           'updatedAt'
         ])
@@ -297,9 +315,220 @@ service cloud.firestore {
         && isValidNumber(data.addonsTotal, 0, 500)
         && isValidNumber(data.totalPrice, 0, 2000)
         && data.paymentMethod in ['wash_card', 'card_at_bay']
-        && data.status in ['confirmed', 'in_progress', 'completed', 'cancelled']
+        && data.status in ['confirmed', 'assigned', 'accepted', 'en_route', 'arrived', 'in_progress', 'completed', 'cancelled']
         && isValidString(data.notes, 0, 240)
+        && (!('requiredUnitType' in data) || data.requiredUnitType in ['moto', 'van'])
+        && (!('sectorId' in data) || isValidString(data.sectorId, 0, 128))
+        && (!('sectorName' in data) || isValidString(data.sectorName, 0, 100))
+        && (!('carLat' in data) || isValidNumber(data.carLat, -90, 90))
+        && (!('carLng' in data) || isValidNumber(data.carLng, -180, 180))
+        && (!('assignedWorkerId' in data) || isValidString(data.assignedWorkerId, 0, 128))
+        && (!('assignedWorkerUid' in data) || (data.assignedWorkerUid is string && data.assignedWorkerUid.size() <= 128 && (data.assignedWorkerUid == '' || isValidId(data.assignedWorkerUid))))
+        && (!('assignedWorkerName' in data) || isValidString(data.assignedWorkerName, 0, 80))
+        && (!('assignedWorkerPhone' in data) || (
+          data.assignedWorkerPhone is string
+          && data.assignedWorkerPhone.size() <= 20
+          && (data.assignedWorkerPhone == '' || data.assignedWorkerPhone.matches('^\\+9639[0-9]{8}$'))
+        ))
+        && (!('whatsappDispatchedAt' in data) || data.whatsappDispatchedAt is timestamp)
+        && (!('acceptedAt' in data) || data.acceptedAt is timestamp)
+        && (!('arrivedAt' in data) || data.arrivedAt is timestamp)
+        && (!('startedAt' in data) || data.startedAt is timestamp)
+        && (!('completedAt' in data) || data.completedAt is timestamp)
+        && (!('executionNotes' in data) || isValidString(data.executionNotes, 0, 240))
+        && (!('workerLat' in data) || isValidNumber(data.workerLat, -90, 90))
+        && (!('workerLng' in data) || isValidNumber(data.workerLng, -180, 180))
+        && (!('workerLocationUpdatedAt' in data) || data.workerLocationUpdatedAt is timestamp)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkSector(data) {
+      return data.keys().hasAll([
+          'name',
+          'code',
+          'neighborhoods',
+          'centerLat',
+          'centerLng',
+          'radiusKm',
+          'colorHex',
+          'vanCount',
+          'motoCount',
+          'active',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'code',
+          'neighborhoods',
+          'centerLat',
+          'centerLng',
+          'radiusKm',
+          'colorHex',
+          'vanCount',
+          'motoCount',
+          'active',
+          'updatedAt'
+        ])
+        && isValidString(data.name, 2, 100)
+        && isValidString(data.code, 2, 20)
+        && data.code.matches('^[A-Z0-9\\-]+$')
+        && isValidString(data.neighborhoods, 0, 260)
+        && isValidNumber(data.centerLat, -90, 90)
+        && isValidNumber(data.centerLng, -180, 180)
+        && isValidNumber(data.radiusKm, 0.5, 25)
+        && isValidString(data.colorHex, 7, 7)
+        && data.colorHex.matches('^#[0-9A-Fa-f]{6}$')
+        && data.vanCount is int
+        && data.vanCount >= 0
+        && data.vanCount <= 100
+        && data.motoCount is int
+        && data.motoCount >= 0
+        && data.motoCount <= 100
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFieldWorker(data) {
+      return data.keys().hasAll([
+          'name',
+          'phone',
+          'unitType',
+          'sectorId',
+          'active',
+          'notes',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'phone',
+          'unitType',
+          'sectorId',
+          'active',
+          'notes',
+          'authUid',
+          'email',
+          'workerRole',
+          'teamName',
+          'approved',
+          'availabilityStatus',
+          'payoutPerWashUsd',
+          'currentLat',
+          'currentLng',
+          'locationUpdatedAt',
+          'updatedAt'
+        ])
+        && isValidString(data.name, 2, 80)
+        && data.phone is string
+        && data.phone.size() >= 13
+        && data.phone.size() <= 20
+        && data.phone.matches('^\\+9639[0-9]{8}$')
+        && data.unitType in ['moto', 'van']
+        && isValidId(data.sectorId)
+        && data.active is bool
+        && isValidString(data.notes, 0, 240)
+        && (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128 && (data.authUid == '' || isValidId(data.authUid))))
+        && (!('email' in data) || isValidString(data.email, 0, 120))
+        && (!('workerRole' in data) || data.workerRole in ['solo_worker', 'team_leader'])
+        && (!('teamName' in data) || isValidString(data.teamName, 0, 80))
+        && (!('approved' in data) || data.approved is bool)
+        && (!('availabilityStatus' in data) || data.availabilityStatus in ['available', 'busy', 'offline'])
+        && (!('payoutPerWashUsd' in data) || isValidNumber(data.payoutPerWashUsd, 0, 500))
+        && (!('currentLat' in data) || isValidNumber(data.currentLat, -90, 90))
+        && (!('currentLng' in data) || isValidNumber(data.currentLng, -180, 180))
+        && (!('locationUpdatedAt' in data) || data.locationUpdatedAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedAddress(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'label',
+          'address',
+          'lat',
+          'lng',
+          'sectorId',
+          'sectorName',
+          'notes',
+          'isDefault',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'label',
+          'address',
+          'lat',
+          'lng',
+          'sectorId',
+          'sectorName',
+          'notes',
+          'isDefault',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidString(data.label, 1, 40)
+        && isValidString(data.address, 2, 160)
+        && isValidNumber(data.lat, -90, 90)
+        && isValidNumber(data.lng, -180, 180)
+        && isValidString(data.sectorId, 0, 128)
+        && isValidString(data.sectorName, 0, 100)
+        && isValidString(data.notes, 0, 240)
+        && data.isDefault is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportRequest(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'userName',
+          'userEmail',
+          'userPhone',
+          'type',
+          'subject',
+          'message',
+          'status',
+          'adminReply',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'userName',
+          'userEmail',
+          'userPhone',
+          'type',
+          'subject',
+          'message',
+          'status',
+          'adminReply',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidString(data.userName, 1, 80)
+        && isValidString(data.userEmail, 0, 120)
+        && isValidString(data.userPhone, 0, 20)
+        && data.type in ['support', 'complaint', 'delete_account']
+        && isValidString(data.subject, 2, 100)
+        && isValidString(data.message, 4, 800)
+        && data.status in ['open', 'in_progress', 'resolved']
+        && isValidString(data.adminReply, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCatalog(data) {
+      return data.keys().hasAll(['packages', 'addons', 'monthlyPlans', 'updatedAt'])
+        && data.keys().hasOnly(['packages', 'addons', 'monthlyPlans', 'updatedAt'])
+        && data.packages is list
+        && data.packages.size() <= 12
+        && data.addons is list
+        && data.addons.size() <= 20
+        && data.monthlyPlans is list
+        && data.monthlyPlans.size() <= 12
         && data.updatedAt is timestamp;
     }
 
@@ -562,21 +791,29 @@ service cloud.firestore {
     match /bookings/{bookingId} {
       allow get: if isSignedIn()
         && isValidId(bookingId)
-        && (existing().ownerId == request.auth.uid || isStaffMember());
+        && (
+          existing().ownerId == request.auth.uid
+          || ('assignedWorkerUid' in existing() && existing().assignedWorkerUid == request.auth.uid)
+          || isStaffMember()
+        );
 
       allow list: if isSignedIn()
-        && (resource.data.ownerId == request.auth.uid || isStaffMember());
+        && (
+          resource.data.ownerId == request.auth.uid
+          || ('assignedWorkerUid' in resource.data && resource.data.assignedWorkerUid == request.auth.uid)
+          || isStaffMember()
+        );
 
       allow create: if isSignedIn()
         && isValidId(bookingId)
         && isValidBooking(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/vehicles/$(incoming().vehicleId))
         && (
           (
             incoming().ownerId == request.auth.uid
             && incoming().status == 'confirmed'
+            && existsAfter(/databases/$(database)/documents/vehicles/$(incoming().vehicleId))
             && getAfter(/databases/$(database)/documents/vehicles/$(incoming().vehicleId)).data.ownerId == request.auth.uid
           )
           || isSuperAdmin()
@@ -591,10 +828,49 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Admin / authorized staff operational updates (status progression, bay rescheduling, notes)
+          // Admin / authorized staff operational updates (status progression, rescheduling, sector & worker dispatch)
           (
             hasPerm('manage_bookings')
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'date', 'timeSlot', 'locationAddress', 'notes', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'date',
+              'timeSlot',
+              'locationAddress',
+              'notes',
+              'sectorId',
+              'sectorName',
+              'assignedWorkerId',
+              'assignedWorkerUid',
+              'assignedWorkerName',
+              'assignedWorkerPhone',
+              'whatsappDispatchedAt',
+              'acceptedAt',
+              'arrivedAt',
+              'startedAt',
+              'completedAt',
+              'executionNotes',
+              'updatedAt'
+            ])
+          )
+          // Linked field worker / team leader execution updates
+          || (
+            'assignedWorkerUid' in existing()
+            && existing().assignedWorkerUid == request.auth.uid
+            && existing().status != 'completed'
+            && existing().status != 'cancelled'
+            && incoming().status in ['accepted', 'en_route', 'arrived', 'in_progress', 'completed']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'acceptedAt',
+              'arrivedAt',
+              'startedAt',
+              'completedAt',
+              'executionNotes',
+              'workerLat',
+              'workerLng',
+              'workerLocationUpdatedAt',
+              'updatedAt'
+            ])
           )
           // Customer actions with terminal state locking
           || (
@@ -603,16 +879,16 @@ service cloud.firestore {
             && existing().status != 'cancelled'
             && (
               (
-                existing().status == 'confirmed'
+                existing().status in ['confirmed', 'assigned']
                 && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'timeSlot', 'locationAddress', 'notes', 'updatedAt'])
               )
               || (
-                existing().status == 'confirmed'
+                existing().status in ['confirmed', 'assigned']
                 && incoming().status == 'cancelled'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
               )
               || (
-                (existing().status == 'confirmed' || existing().status == 'in_progress')
+                existing().status in ['confirmed', 'assigned', 'accepted', 'en_route', 'arrived', 'in_progress']
                 && incoming().status == 'completed'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
               )
@@ -656,7 +932,17 @@ service cloud.firestore {
         && isValidNotification(incoming())
         && incoming().read == false
         && incoming().createdAt == request.time
-        && (incoming().recipientId == request.auth.uid || hasPerm('send_alerts') || hasPerm('manage_bookings'));
+        && (
+          incoming().recipientId == request.auth.uid
+          || hasPerm('send_alerts')
+          || hasPerm('manage_bookings')
+          || (
+            incoming().bookingId != ''
+            && exists(/databases/$(database)/documents/bookings/$(incoming().bookingId))
+            && get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.assignedWorkerUid == request.auth.uid
+            && get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.ownerId == incoming().recipientId
+          )
+        );
 
       allow update: if isSignedIn()
         && isValidId(notificationId)
@@ -712,15 +998,112 @@ service cloud.firestore {
         && (existing().ownerId == request.auth.uid || isSuperAdmin());
     }
 
-    // /settings/availability — admin/manager daily booking schedule
-    match /settings/{settingId} {
-      allow get: if isValidId(settingId) && settingId == 'availability';
-      allow list: if false;
-      allow create, update: if hasPerm('manage_schedule')
-        && isValidId(settingId)
-        && settingId == 'availability'
-        && isValidAvailability(incoming())
+    // /sectors/{sectorId} — publicly readable Damascus work sectors (no PII)
+    match /sectors/{sectorId} {
+      allow get: if isValidId(sectorId);
+      allow list: if true;
+
+      allow create, update: if hasPerm('manage_sectors')
+        && isValidId(sectorId)
+        && isValidWorkSector(incoming())
         && incoming().updatedAt == request.time;
+
+      allow delete: if hasPerm('manage_sectors')
+        && isValidId(sectorId);
+    }
+
+    // /workers/{workerId} — field workers directory (staff + own linked worker record)
+    match /workers/{workerId} {
+      allow get: if isValidId(workerId) && (isStaffMember() || (isSignedIn() && 'authUid' in existing() && existing().authUid == request.auth.uid));
+      allow list: if isStaffMember() || (isSignedIn() && 'authUid' in resource.data && resource.data.authUid == request.auth.uid);
+
+      allow create: if hasPerm('manage_sectors')
+        && isValidId(workerId)
+        && isValidFieldWorker(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(workerId)
+        && isValidFieldWorker(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          hasPerm('manage_sectors')
+          || (
+            isSignedIn()
+            && 'authUid' in existing()
+            && existing().authUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'availabilityStatus',
+              'currentLat',
+              'currentLng',
+              'locationUpdatedAt',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if hasPerm('manage_sectors')
+        && isValidId(workerId);
+    }
+
+    // /addresses/{addressId} — customer saved car wash addresses (strictly owner-private)
+    match /addresses/{addressId} {
+      allow get: if isSignedIn() && isValidId(addressId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(addressId)
+        && isValidSavedAddress(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(addressId)
+        && isValidSavedAddress(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isSignedIn() && isValidId(addressId) && existing().ownerId == request.auth.uid;
+    }
+
+    // /supportRequests/{requestId} — customer support, complaints, and account deletion requests
+    match /supportRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (existing().ownerId == request.auth.uid || isStaffMember());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isStaffMember());
+
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && isValidSupportRequest(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().adminReply == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(requestId)
+        && isValidSupportRequest(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperAdmin() || hasPerm('manage_customers') || hasPerm('manage_bookings'))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt']);
+
+      allow delete: if isSuperAdmin() && isValidId(requestId);
+    }
+
+    // /settings/{settingId} — availability schedule & dynamic services catalog
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'availability' || settingId == 'catalog');
+      allow list: if false;
+      allow create, update: if isValidId(settingId)
+        && incoming().updatedAt == request.time
+        && (
+          (settingId == 'availability' && hasPerm('manage_schedule') && isValidAvailability(incoming()))
+          || (settingId == 'catalog' && (isSuperAdmin() || hasPerm('manage_sectors') || hasPerm('manage_schedule')) && isValidCatalog(incoming()))
+        );
       allow delete: if false;
     }
   }

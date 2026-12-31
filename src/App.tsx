@@ -3,58 +3,84 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AccountSupportView } from './components/AccountSupportView.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { BrandLogo } from './components/BrandLogo.tsx';
 import { ClayIcon } from './components/ClayIcon.tsx';
+import type {
+  ProvisionedWorkerCredentials,
+  ProvisionWorkerAccountInput,
+} from './components/AdminSectorsPanel.tsx';
 import { AdminView } from './components/AdminView.tsx';
 import { BookingView } from './components/BookingView.tsx';
 import { BookingsView } from './components/BookingsView.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { GarageView } from './components/GarageView.tsx';
 import { NotificationDrawer } from './components/NotificationDrawer.tsx';
+import { StaffAppView } from './components/StaffAppView.tsx';
 import { MobileBottomNav, TopNav } from './components/TopAndBottomNav.tsx';
 import { VehicleFormModal } from './components/VehicleFormModal.tsx';
 import { WashCardView } from './components/WashCardView.tsx';
+import { isActiveBookingStatus } from './lib/bookingStatus.ts';
 import {
-  getPackageOption,
+  getDefaultCatalogSettings,
   getSizeOption,
-  WASH_ADDONS,
+  mergeCatalogAddons,
+  mergeCatalogPackages,
+  mergeMonthlyPlans,
   type CreditPack,
 } from './lib/catalog.ts';
 import { canAccessAdminPortal } from './lib/rbac.ts';
-import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { DEFAULT_DAMASCUS_SECTORS } from './lib/sectors.ts';
+import { normalizeSyrianPhone, SYRIA_PHONE_ERROR } from './lib/syriaPhone.ts';
+import { collection, doc, limit, onSnapshot, query, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
   getCurrentAuthUser,
   isCurrentAuthEmailVerified,
   logoutUser,
   onAuthStateChange,
+  provisionWorkerAuthAccount,
   reloadCurrentAuthUser,
   sendCurrentUserEmailVerification,
+  updateAuthDisplayName,
 } from './lib/authService.ts';
 import { db, handleFirestoreError, OperationType } from './lib/firebase.ts';
-import { clearDemoData, seedDemoData } from './services/demoSeedService.ts';
+import { clearDemoData, seedDemoData, seedDemoStaffData } from './services/demoSeedService.ts';
 import {
+  adminCreateTestBookingForWorker,
   adminCreateUserProfile,
+  adminDeleteSupportRequest,
   adminDeleteUserProfile,
+  adminDispatchBookingToWorker,
+  adminSendBulkNotification,
   adminUpdateBookingStatus,
+  adminUpdateSupportRequest,
   adminUpdateUserProfile,
   adminUpdateUserRoleAndPermissions,
   cancelBooking,
   completeBooking,
   createBooking,
   createNotification,
+  createSupportRequest,
+  deleteCustomerAddress,
+  deleteFieldWorker,
   deleteNotification,
   deleteWashReview,
+  deleteWorkSector,
   ensureUserProfile,
   fetchAllBookingsAdmin,
   fetchAllReviewsAdmin,
+  fetchAllSupportRequestsAdmin,
   fetchAllUsersAdmin,
   fetchAllVehiclesAdmin,
+  fetchAllWorkersAdmin,
   fetchBookings,
   fetchCardTransactions,
+  fetchMySupportRequests,
   fetchNotifications,
   fetchReviews,
+  fetchSavedAddresses,
   fetchVehicles,
   getDefaultAvailability,
   markAllNotificationsRead,
@@ -62,12 +88,26 @@ import {
   removeVehicle,
   rescheduleBooking,
   saveAvailabilitySettings,
+  saveCatalogSettings,
+  saveCustomerAddress,
+  saveFieldWorker,
   saveVehicle,
   saveWashReview,
+  saveWorkSector,
+  seedDefaultDamascusSectors,
   setDefaultVehicle,
   subscribeAvailabilitySettings,
+  subscribeCatalogSettings,
+  subscribeLinkedWorker,
   subscribeOwnStaffAccess,
+  subscribeWorkerAssignedBookings,
+  subscribeWorkSectors,
   topUpWashCard,
+  workerUpdateAvailability,
+  workerUpdateBookingStage,
+  workerUpdateLocation,
+  type SaveFieldWorkerInput,
+  type SaveWorkSectorInput,
 } from './services/washService.ts';
 import type {
   AdminPermission,
@@ -77,18 +117,29 @@ import type {
   Booking,
   BookingStatus,
   CardTransaction,
+  CatalogSettings,
+  FieldWorker,
   LocationType,
+  MonthlyPlan,
   NotificationCategory,
   NotificationItem,
   PackageId,
   PaymentMethod,
+  SavedAddress,
+  SavedAddressInput,
   StaffAccessRecord,
+  SupportRequest,
+  SupportRequestStatus,
+  SupportRequestType,
   UserProfile,
   UserRole,
   Vehicle,
   VehicleFormInput,
   WashReview,
   WashReviewInput,
+  WorkerAvailability,
+  WorkerUnitType,
+  WorkSector,
 } from './types/models.ts';
 
 function isAdminRoute(): boolean {
@@ -100,8 +151,18 @@ function isAdminRoute(): boolean {
   );
 }
 
+function isStaffRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.location.pathname === '/staff' ||
+    window.location.hash === '#/staff' ||
+    window.location.hash === '#staff'
+  );
+}
+
 function LusterApp() {
   const [adminMode, setAdminMode] = useState<boolean>(() => isAdminRoute());
+  const [staffMode, setStaffMode] = useState<boolean>(() => isStaffRoute());
   const [activeTab, setActiveTab] = useState<Exclude<AppTab, 'admin'>>('book');
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<AppUser | null>(null);
@@ -111,15 +172,25 @@ function LusterApp() {
   const [transactions, setTransactions] = useState<CardTransaction[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [reviews, setReviews] = useState<WashReview[]>([]);
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  const [mySupportRequests, setMySupportRequests] = useState<SupportRequest[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
 
   const [adminBookings, setAdminBookings] = useState<Booking[]>([]);
   const [adminVehicles, setAdminVehicles] = useState<Vehicle[]>([]);
   const [adminCustomers, setAdminCustomers] = useState<UserProfile[]>([]);
   const [adminReviews, setAdminReviews] = useState<WashReview[]>([]);
+  const [adminSupportRequests, setAdminSupportRequests] = useState<SupportRequest[]>([]);
   const [adminLoading, setAdminLoading] = useState(false);
   const [staffAccess, setStaffAccess] = useState<StaffAccessRecord | null>(null);
   const [availability, setAvailability] = useState<AvailabilitySettings>(() => getDefaultAvailability());
+  const [catalog, setCatalog] = useState<CatalogSettings>(() => getDefaultCatalogSettings());
+  const [sectors, setSectors] = useState<WorkSector[]>(DEFAULT_DAMASCUS_SECTORS);
+  const [sectorsPersisted, setSectorsPersisted] = useState(false);
+  const [workers, setWorkers] = useState<FieldWorker[]>([]);
+  const [linkedWorker, setLinkedWorker] = useState<FieldWorker | null>(null);
+  const [workerLoading, setWorkerLoading] = useState(false);
+  const [workerBookings, setWorkerBookings] = useState<Booking[]>([]);
 
   const [bannerError, setBannerError] = useState('');
   const [verifyingEmail, setVerifyingEmail] = useState(false);
@@ -144,13 +215,15 @@ function LusterApp() {
     setDataLoading(true);
     setBannerError('');
     try {
-      const [prof, vehs, bkgs, txs, notifs, revs] = await Promise.all([
+      const [prof, vehs, bkgs, txs, notifs, revs, addrs, sups] = await Promise.all([
         ensureUserProfile(activeUser),
         fetchVehicles(activeUser.uid),
         fetchBookings(activeUser.uid),
         fetchCardTransactions(activeUser.uid),
         fetchNotifications(activeUser.uid),
         fetchReviews(activeUser.uid),
+        fetchSavedAddresses(activeUser.uid).catch(() => []),
+        fetchMySupportRequests(activeUser.uid).catch(() => []),
       ]);
       setProfile(prof);
       setVehicles(vehs);
@@ -158,6 +231,8 @@ function LusterApp() {
       setTransactions(txs);
       setNotifications(notifs);
       setReviews(revs);
+      setSavedAddresses(addrs);
+      setMySupportRequests(sups);
     } catch (error) {
       console.error('Failed loading account data:', error);
       setBannerError('تعذر تحميل سياراتك ومواعيدك المحفوظة حالياً.');
@@ -178,16 +253,20 @@ function LusterApp() {
     setAdminLoading(true);
     setBannerError('');
     try {
-      const [allBkgs, allVehs, allUsers, allRevs] = await Promise.all([
+      const [allBkgs, allVehs, allUsers, allRevs, allWorkers, allSups] = await Promise.all([
         fetchAllBookingsAdmin(),
         fetchAllVehiclesAdmin(),
         fetchAllUsersAdmin(),
         fetchAllReviewsAdmin(),
+        fetchAllWorkersAdmin(),
+        fetchAllSupportRequestsAdmin().catch(() => []),
       ]);
       setAdminBookings(allBkgs);
       setAdminVehicles(allVehs);
       setAdminCustomers(allUsers);
       setAdminReviews(allRevs);
+      setWorkers(allWorkers);
+      setAdminSupportRequests(allSups);
     } catch (error) {
       console.error('Failed loading admin data:', error);
       setBannerError('تعذر تحميل بيانات لوحة الإدارة. تأكد من صلاحيات حسابك وتوثيق بريدك الإلكتروني.');
@@ -209,10 +288,16 @@ function LusterApp() {
         setTransactions([]);
         setNotifications([]);
         setReviews([]);
+        setSavedAddresses([]);
+        setMySupportRequests([]);
         setAdminBookings([]);
         setAdminVehicles([]);
         setAdminCustomers([]);
         setAdminReviews([]);
+        setAdminSupportRequests([]);
+        setWorkers([]);
+        setLinkedWorker(null);
+        setWorkerBookings([]);
         setStaffAccess(null);
       }
     });
@@ -230,12 +315,53 @@ function LusterApp() {
   }, [userUid]);
 
   useEffect(() => {
+    if (!userUid) {
+      setLinkedWorker(null);
+      setWorkerBookings([]);
+      setWorkerLoading(false);
+      return;
+    }
+    setWorkerLoading(true);
+    const unsub = subscribeLinkedWorker(userUid, (w) => {
+      setLinkedWorker(w);
+      setWorkerLoading(false);
+    });
+    return unsub;
+  }, [userUid]);
+
+  const linkedWorkerAuthUid = linkedWorker?.authUid ?? '';
+  useEffect(() => {
+    if (!linkedWorkerAuthUid) {
+      setWorkerBookings([]);
+      return;
+    }
+    const unsub = subscribeWorkerAssignedBookings(linkedWorkerAuthUid, setWorkerBookings);
+    return unsub;
+  }, [linkedWorkerAuthUid]);
+
+  useEffect(() => {
     const unsubscribe = subscribeAvailabilitySettings(setAvailability);
     return unsubscribe;
   }, []);
 
   useEffect(() => {
-    const syncRoute = () => setAdminMode(isAdminRoute());
+    const unsubscribe = subscribeCatalogSettings(setCatalog);
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeWorkSectors((list, persisted) => {
+      setSectors(list);
+      setSectorsPersisted(persisted);
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    const syncRoute = () => {
+      setAdminMode(isAdminRoute());
+      setStaffMode(isStaffRoute());
+    };
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
     return () => {
@@ -272,6 +398,7 @@ function LusterApp() {
     const bookingsQuery = query(collection(db, 'bookings'), limit(150));
     const vehiclesQuery = query(collection(db, 'vehicles'), limit(150));
     const reviewsQuery = query(collection(db, 'reviews'), limit(100));
+    const workersQuery = query(collection(db, 'workers'), limit(150));
 
     const unsubUsers = onSnapshot(
       usersQuery,
@@ -325,17 +452,47 @@ function LusterApp() {
       },
     );
 
+    const unsubWorkers = onSnapshot(
+      workersQuery,
+      (snap) => {
+        const sorted = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<FieldWorker, 'id'>) }))
+          .sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+        setWorkers(sorted);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'workers');
+      },
+    );
+
+    const supportQuery = query(collection(db, 'supportRequests'), limit(120));
+    const unsubSupport = onSnapshot(
+      supportQuery,
+      (snap) => {
+        const sorted = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<SupportRequest, 'id'>) }))
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setAdminSupportRequests(sorted);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'supportRequests');
+      },
+    );
+
     return () => {
       unsubUsers();
       unsubBookings();
       unsubVehicles();
       unsubReviews();
+      unsubWorkers();
+      unsubSupport();
     };
   }, [canListenAdmin]);
 
   const openAdminConsole = () => {
     window.location.hash = '#/admin';
     setAdminMode(true);
+    setStaffMode(false);
   };
 
   const exitAdminConsole = () => {
@@ -345,6 +502,21 @@ function LusterApp() {
       window.location.hash = '';
     }
     setAdminMode(false);
+  };
+
+  const openStaffConsole = () => {
+    window.location.hash = '#/staff';
+    setStaffMode(true);
+    setAdminMode(false);
+  };
+
+  const exitStaffConsole = () => {
+    if (window.location.pathname === '/staff') {
+      window.history.pushState({}, '', '/');
+    } else {
+      window.location.hash = '';
+    }
+    setStaffMode(false);
   };
 
   const handleSignIn = () => {
@@ -384,6 +556,10 @@ function LusterApp() {
     showToast('تم حذف السيارة');
   };
 
+  const mergedPackages = useMemo(() => mergeCatalogPackages(catalog), [catalog]);
+  const mergedAddons = useMemo(() => mergeCatalogAddons(catalog), [catalog]);
+  const mergedPlans = useMemo(() => mergeMonthlyPlans(catalog), [catalog]);
+
   const handleCreateBooking = async (payload: {
     existingVehicleId?: string;
     newVehicleInput?: VehicleFormInput;
@@ -395,16 +571,21 @@ function LusterApp() {
     timeSlot: string;
     paymentMethod: PaymentMethod;
     notes: string;
+    requiredUnitType: WorkerUnitType;
+    sectorId?: string;
+    sectorName?: string;
+    carLat?: number;
+    carLng?: number;
   }) => {
     if (!user || !profile) {
       throw new Error('يرجى تسجيل الدخول أولاً.');
     }
-    const pkg = getPackageOption(payload.packageId);
+    const pkg = mergedPackages.find((p) => p.id === payload.packageId) ?? mergedPackages[0];
     const chosenSize = payload.existingVehicleId
       ? vehicles.find((v) => v.id === payload.existingVehicleId)?.size ?? 'midsize'
       : payload.newVehicleInput?.size ?? 'midsize';
     const sizeSurcharge = getSizeOption(chosenSize).surcharge;
-    const pickedAddons = WASH_ADDONS.filter((a) => payload.addonIds.includes(a.id));
+    const pickedAddons = mergedAddons.filter((a) => payload.addonIds.includes(a.id));
     const addonTotal = pickedAddons.reduce((sum, a) => sum + a.price, 0);
     const durationMinutes = pkg.durationMinutes + pickedAddons.reduce((sum, a) => sum + a.durationMinutes, 0);
 
@@ -425,6 +606,11 @@ function LusterApp() {
       timeSlot: payload.timeSlot,
       paymentMethod: payload.paymentMethod,
       notes: payload.notes,
+      requiredUnitType: payload.requiredUnitType,
+      sectorId: payload.sectorId,
+      sectorName: payload.sectorName,
+      carLat: payload.carLat,
+      carLng: payload.carLng,
     });
 
     await loadAccountData(user);
@@ -578,6 +764,23 @@ function LusterApp() {
     }
   };
 
+  const handleSeedDemoStaffData = async () => {
+    if (!user) return;
+    setBannerError('');
+    try {
+      const { addedCount } = await seedDemoStaffData();
+      await Promise.all([loadAdminData(), loadAccountData(user)]);
+      showToast(
+        addedCount > 0
+          ? `تمت إضافة ${addedCount} سجل موظفين وعمال تجريبي بنجاح`
+          : 'بيانات الموظفين والعمال التجريبية مضافة بالفعل',
+      );
+    } catch (error) {
+      console.error('Failed seeding demo staff data:', error);
+      setBannerError('تعذر إضافة الموظفين والعمال التجريبيين. تأكد من صلاحيات المدير العام.');
+    }
+  };
+
   const handleClearDemoData = async () => {
     if (!user) return;
     setBannerError('');
@@ -601,11 +804,249 @@ function LusterApp() {
     showToast('تم حفظ جدول الأوقات المتاحة');
   };
 
-  const isAdmin = canAccessAdminPortal(user?.email, staffAccess);
+  const handleSeedDefaultSectors = async () => {
+    await seedDefaultDamascusSectors();
+    showToast('تم اعتماد قطاعات دمشق الـ 5 في السحابة');
+  };
 
-  const upcomingCount = bookings.filter(
-    (b) => b.status === 'confirmed' || b.status === 'in_progress',
-  ).length;
+  const handleSaveSector = async (input: SaveWorkSectorInput): Promise<string> => {
+    const id = await saveWorkSector(input);
+    showToast(input.id ? 'تم تحديث القطاع بنجاح' : 'تمت إضافة القطاع الجديد');
+    return id;
+  };
+
+  const handleDeleteSector = async (sectorId: string) => {
+    await deleteWorkSector(sectorId);
+    showToast('تم حذف القطاع');
+  };
+
+  const handleSaveWorker = async (input: SaveFieldWorkerInput): Promise<FieldWorker> => {
+    const saved = await saveFieldWorker(input);
+    setWorkers((prev) =>
+      [saved, ...prev.filter((w) => w.id !== saved.id)].sort((a, b) =>
+        a.name.localeCompare(b.name, 'ar'),
+      ),
+    );
+    showToast(input.id ? 'تم تحديث بيانات العامل' : 'تمت إضافة العامل بنجاح');
+    return saved;
+  };
+
+  const handleDeleteWorker = async (workerId: string) => {
+    await deleteFieldWorker(workerId);
+    setWorkers((prev) => prev.filter((w) => w.id !== workerId));
+    showToast('تم حذف العامل');
+  };
+
+  const handleProvisionWorkerAccount = async (
+    input: ProvisionWorkerAccountInput,
+  ): Promise<ProvisionedWorkerCredentials> => {
+    if (!user) {
+      throw new Error('يرجى تسجيل الدخول كمدير عام أولاً.');
+    }
+    const authAccount = await provisionWorkerAuthAccount(
+      input.email,
+      input.password,
+      input.name,
+    );
+    const savedWorker = await saveFieldWorker({
+      id: input.existingWorker?.id,
+      name: input.name,
+      phone: input.phone,
+      unitType: input.unitType,
+      sectorId: input.sectorId,
+      active: true,
+      notes: input.existingWorker?.notes || 'حساب تجريبي لتطبيق العامل الميداني #/staff',
+      authUid: authAccount.uid,
+      email: authAccount.email,
+      workerRole: input.workerRole,
+      teamName: input.teamName,
+      approved: true,
+      availabilityStatus: 'available',
+      payoutPerWashUsd: input.payoutPerWashUsd,
+    });
+    let bookingCreated = false;
+    if (input.assignSampleTask) {
+      try {
+        const sector = sectors.find((s) => s.id === savedWorker.sectorId);
+        await adminCreateTestBookingForWorker({
+          adminUid: user.uid,
+          worker: savedWorker,
+          sector,
+          existingVehicle: adminVehicles[0],
+        });
+        bookingCreated = true;
+      } catch (bookingError) {
+        console.error('Optional sample task creation failed:', bookingError);
+      }
+    }
+    await loadAdminData();
+    showToast(
+      bookingCreated
+        ? `تم إنشاء حساب دخول للعامل ${savedWorker.name} وإسناد مهمة تجريبية`
+        : `تم إنشاء حساب دخول للعامل ${savedWorker.name}`,
+    );
+    return {
+      worker: savedWorker,
+      email: authAccount.email,
+      password: input.password,
+      uid: authAccount.uid,
+      bookingCreated,
+    };
+  };
+
+  const handleDispatchBooking = async (
+    booking: Booking,
+    args: {
+      sectorId: string;
+      sectorName: string;
+      workerId: string;
+      workerUid?: string;
+      workerName: string;
+      workerPhone: string;
+      unitType: WorkerUnitType;
+    },
+  ) => {
+    await adminDispatchBookingToWorker(booking, args);
+    await Promise.all([loadAdminData(), user ? loadAccountData(user) : Promise.resolve()]);
+    showToast('تم حفظ التوجيه وإشعار العميل');
+  };
+
+  const handleSaveCatalog = async (next: CatalogSettings) => {
+    const saved = await saveCatalogSettings(next);
+    setCatalog(saved);
+    showToast('تم حفظ الخدمات والأسعار والباقات الشهرية');
+  };
+
+  const handleUpdateSupportRequest = async (
+    request: SupportRequest,
+    status: SupportRequestStatus,
+    adminReply: string,
+  ) => {
+    await adminUpdateSupportRequest(request, status, adminReply);
+    setAdminSupportRequests(await fetchAllSupportRequestsAdmin().catch(() => adminSupportRequests));
+    showToast('تم تحديث طلب الدعم وإشعار العميل');
+  };
+
+  const handleDeleteSupportRequest = async (requestId: string) => {
+    await adminDeleteSupportRequest(requestId);
+    setAdminSupportRequests((prev) => prev.filter((r) => r.id !== requestId));
+    showToast('تم حذف الطلب');
+  };
+
+  const handleSendBulkNotification = async (args: {
+    recipientIds: string[];
+    title: string;
+    body: string;
+    category: NotificationCategory;
+  }) => {
+    const count = await adminSendBulkNotification(args);
+    showToast(`تم إرسال الإعلان إلى ${count} عميل`);
+    return count;
+  };
+
+  const handleUpdateCustomerProfile = async (displayName: string, phone: string) => {
+    if (!user) return;
+    const cleanName = displayName.trim().slice(0, 80);
+    if (cleanName.length < 2) {
+      throw new Error('يرجى إدخال اسم صحيح.');
+    }
+    let cleanPhone = '';
+    if (phone.trim()) {
+      const normalized = normalizeSyrianPhone(phone);
+      if (!normalized) {
+        throw new Error(SYRIA_PHONE_ERROR);
+      }
+      cleanPhone = normalized;
+    }
+    try {
+      await updateDoc(doc(db, 'users', user.uid), {
+        displayName: cleanName,
+        phone: cleanPhone,
+        updatedAt: serverTimestamp(),
+      });
+      await updateAuthDisplayName(cleanName);
+      setProfile((prev) => (prev ? { ...prev, displayName: cleanName, phone: cleanPhone } : prev));
+      showToast('تم تحديث ملفك الشخصي');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`);
+    }
+  };
+
+  const handleSaveAddress = async (input: SavedAddressInput, editingId?: string) => {
+    if (!user) return;
+    await saveCustomerAddress(user.uid, input, savedAddresses, editingId);
+    setSavedAddresses(await fetchSavedAddresses(user.uid));
+    showToast(editingId ? 'تم تحديث العنوان' : 'تم حفظ العنوان بنجاح');
+  };
+
+  const handleDeleteAddress = async (addressId: string) => {
+    if (!user) return;
+    await deleteCustomerAddress(addressId);
+    setSavedAddresses((prev) => prev.filter((a) => a.id !== addressId));
+    showToast('تم حذف العنوان');
+  };
+
+  const handleSubmitSupport = async (args: {
+    type: SupportRequestType;
+    subject: string;
+    message: string;
+  }) => {
+    if (!user) return;
+    await createSupportRequest({
+      uid: user.uid,
+      userName: profile?.displayName ?? user.displayName,
+      userEmail: profile?.email ?? user.email,
+      userPhone: profile?.phone ?? user.phone,
+      type: args.type,
+      subject: args.subject,
+      message: args.message,
+    });
+    setMySupportRequests(await fetchMySupportRequests(user.uid));
+    showToast('تم إرسال طلبك إلى الإدارة بنجاح');
+  };
+
+  const handleRequestPlan = async (plan: MonthlyPlan) => {
+    if (!user) {
+      handleSignIn();
+      return;
+    }
+    await createSupportRequest({
+      uid: user.uid,
+      userName: profile?.displayName ?? user.displayName,
+      userEmail: profile?.email ?? user.email,
+      userPhone: profile?.phone ?? user.phone,
+      type: 'support',
+      subject: `طلب اشتراك: ${plan.name}`,
+      message: `أرغب في تفعيل باقة «${plan.name}» (${plan.washesPerMonth} زيارات/شهر بسعر $${plan.priceUsd}). يرجى التواصل معي لتأكيد التفعيل.`,
+    });
+    setMySupportRequests(await fetchMySupportRequests(user.uid));
+    showToast(`تم إرسال طلب الاشتراك في ${plan.name}`);
+  };
+
+  const handleWorkerStageUpdate = async (
+    booking: Booking,
+    nextStatus: Exclude<BookingStatus, 'confirmed' | 'assigned' | 'cancelled'>,
+    executionNotes?: string,
+    coords?: { lat: number; lng: number },
+  ) => {
+    await workerUpdateBookingStage(booking, nextStatus, executionNotes, coords);
+    showToast('تم تحديث حالة المهمة وإشعار العميل');
+  };
+
+  const handleWorkerAvailabilityUpdate = async (workerId: string, status: WorkerAvailability) => {
+    await workerUpdateAvailability(workerId, status);
+    showToast('تم تحديث حالة التوافر');
+  };
+
+  const handleWorkerLocationUpdate = async (workerId: string, lat: number, lng: number) => {
+    await workerUpdateLocation(workerId, lat, lng);
+    showToast('تم تحديث موقعك الحالي');
+  };
+
+  const isAdmin = canAccessAdminPortal(user?.email, staffAccess);
+  const showStaffShortcut = isAdmin || Boolean(linkedWorker);
+
+  const upcomingCount = bookings.filter((b) => isActiveBookingStatus(b.status)).length;
   const unreadNotifications = notifications.filter((n) => !n.read).length;
 
   const quotaBanner = mapsQuotaExceeded ? (
@@ -654,6 +1095,39 @@ function LusterApp() {
       setVerifyingEmail(false);
     }
   };
+
+  if (staffMode) {
+    return (
+      <>
+        {quotaBanner}
+        <StaffAppView
+          user={user}
+          worker={linkedWorker}
+          workerLoading={workerLoading}
+          assignedBookings={workerBookings}
+          sectors={sectors}
+          isAdmin={isAdmin}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+          onExitStaff={exitStaffConsole}
+          onOpenAdmin={openAdminConsole}
+          onUpdateBookingStage={handleWorkerStageUpdate}
+          onUpdateAvailability={handleWorkerAvailabilityUpdate}
+          onUpdateLocation={handleWorkerLocationUpdate}
+        />
+        {toastMessage && (
+          <div className="fixed bottom-6 start-6 z-50 px-4 py-2.5 rounded-xl bg-[#0D1B24] text-white text-sm font-medium shadow-lg whitespace-nowrap">
+            {toastMessage}
+          </div>
+        )}
+        <AuthModal
+          open={authModalOpen}
+          onClose={() => setAuthModalOpen(false)}
+          onSuccess={(msg) => showToast(msg)}
+        />
+      </>
+    );
+  }
 
   if (adminMode) {
     const showVerifyActions = Boolean(user) && hasPortalAccess && !isCurrentAuthEmailVerified();
@@ -713,9 +1187,27 @@ function LusterApp() {
           onUpdateUserRole={handleAdminUpdateUserRole}
           onDeleteUser={handleAdminDeleteUser}
           onSeedDemoData={handleSeedDemoData}
+          onSeedDemoStaffData={handleSeedDemoStaffData}
           onClearDemoData={handleClearDemoData}
           availability={availability}
           onSaveAvailability={handleSaveAvailability}
+          sectors={sectors}
+          sectorsPersisted={sectorsPersisted}
+          workers={workers}
+          onSeedDefaultSectors={handleSeedDefaultSectors}
+          onSaveSector={handleSaveSector}
+          onDeleteSector={handleDeleteSector}
+          onSaveWorker={handleSaveWorker}
+          onDeleteWorker={handleDeleteWorker}
+          onDispatchBooking={handleDispatchBooking}
+          catalog={catalog}
+          onSaveCatalog={handleSaveCatalog}
+          supportRequests={adminSupportRequests}
+          onUpdateSupportRequest={handleUpdateSupportRequest}
+          onDeleteSupportRequest={handleDeleteSupportRequest}
+          onSendBulkNotification={handleSendBulkNotification}
+          onProvisionWorkerAccount={handleProvisionWorkerAccount}
+          onOpenStaffApp={openStaffConsole}
         />
         {toastMessage && (
           <div className="fixed bottom-6 start-6 z-50 px-4 py-2.5 rounded-xl bg-[#0D1B24] text-white text-sm font-medium shadow-lg whitespace-nowrap">
@@ -740,10 +1232,12 @@ function LusterApp() {
         user={user}
         profile={profile}
         isAdmin={isAdmin}
+        showStaffApp={showStaffShortcut}
         upcomingCount={upcomingCount}
         unreadNotifications={unreadNotifications}
         onOpenNotifications={() => setNotifDrawerOpen(true)}
         onOpenAdmin={openAdminConsole}
+        onOpenStaffApp={openStaffConsole}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
       />
@@ -769,7 +1263,7 @@ function LusterApp() {
         </div>
       )}
 
-      <main className="flex-1 pb-28 lg:pb-12">
+      <main className="flex-1 pb-24 lg:pb-12">
         {!authReady ? (
           <div className="max-w-6xl mx-auto px-4 lg:px-6 py-12">
             <div className="h-64 rounded-3xl clay-card animate-pulse" />
@@ -780,6 +1274,10 @@ function LusterApp() {
             profile={profile}
             vehicles={vehicles}
             availability={availability}
+            sectors={sectors}
+            catalogPackages={mergedPackages}
+            catalogAddons={mergedAddons}
+            savedAddresses={savedAddresses}
             preselectedVehicleId={preselectedVehicleId}
             onClearPreselect={() => setPreselectedVehicleId(null)}
             onSignIn={handleSignIn}
@@ -823,6 +1321,23 @@ function LusterApp() {
             onSaveReview={handleSaveReview}
             onDeleteReview={handleDeleteReview}
           />
+        ) : activeTab === 'account' ? (
+          <AccountSupportView
+            user={user}
+            profile={profile}
+            sectors={sectors}
+            addresses={savedAddresses}
+            supportRequests={mySupportRequests}
+            monthlyPlans={mergedPlans}
+            onSignIn={handleSignIn}
+            onUpdateProfile={handleUpdateCustomerProfile}
+            onSaveAddress={handleSaveAddress}
+            onDeleteAddress={handleDeleteAddress}
+            onSubmitSupport={handleSubmitSupport}
+            onRequestPlan={handleRequestPlan}
+            onOpenStaffApp={openStaffConsole}
+            showStaffShortcut={showStaffShortcut}
+          />
         ) : (
           <WashCardView
             user={user}
@@ -838,7 +1353,7 @@ function LusterApp() {
       </main>
 
       <footer className="clay-nav border-t mb-16 lg:mb-0">
-        <div className="max-w-6xl mx-auto px-4 lg:px-6 py-4 flex items-center justify-between text-xs text-[#4B6175]">
+        <div className="max-w-6xl mx-auto px-4 lg:px-6 py-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#4B6175]">
           <span className="inline-flex items-center gap-2 font-medium text-[#0F2130]">
             <BrandLogo size="xs" showWordmark={false} />
             <span>
@@ -848,16 +1363,27 @@ function LusterApp() {
               لغسيل السيارات
             </span>
           </span>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={openAdminConsole}
-              className="inline-flex items-center gap-2 font-semibold text-[#0D5C75] hover:underline transition-colors cursor-pointer"
-            >
-              <ClayIcon name="shield" size="xs" />
-              <span>بوابة لوحة الإدارة</span>
-            </button>
-          )}
+          <div className="flex items-center gap-4">
+            {showStaffShortcut && (
+              <button
+                type="button"
+                onClick={openStaffConsole}
+                className="inline-flex items-center gap-1.5 font-semibold text-[#0F766E] hover:underline transition-colors cursor-pointer"
+              >
+                <span>تطبيق العامل الميداني</span>
+              </button>
+            )}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={openAdminConsole}
+                className="inline-flex items-center gap-2 font-semibold text-[#0D5C75] hover:underline transition-colors cursor-pointer"
+              >
+                <ClayIcon name="shield" size="xs" />
+                <span>بوابة لوحة الإدارة</span>
+              </button>
+            )}
+          </div>
         </div>
       </footer>
 
