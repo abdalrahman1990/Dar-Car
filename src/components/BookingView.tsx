@@ -27,6 +27,7 @@ import {
   findMatchingSector,
 } from '../lib/sectors.ts';
 import { getAvailableSlotsForDate } from '../services/washService.ts';
+import { BookingSuccessCard } from './BookingSuccessCard.tsx';
 import type {
   AppUser,
   AvailabilitySettings,
@@ -350,70 +351,22 @@ export function BookingView({
 
   if (confirmedCode) {
     return (
-      <section className="max-w-xl mx-auto px-4 lg:px-6 py-12" data-booking-theme={packageId}>
-        <div className="theme-summary-surface rounded-[32px] p-6 sm:p-8 text-center animate-booking-in">
-          <div className="mx-auto flex justify-center">
-            <ClayIcon name="calendar" size="xl" elevated />
-          </div>
-          <h1 className="text-2xl font-bold text-[#0F2130] mt-5">تم تأكيد الموعد بنجاح</h1>
-          <p className="text-sm text-[#4B6175] mt-2">
-            تم استلام حجزك وسيتم توجيه {unitMeta.label} إلى موقع سيارتك عبر واتساب من قبل الإدارة.
-          </p>
-
-          <div className="mt-6 clay-inset rounded-2xl p-5 text-start space-y-2.5">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#4B6175]">رمز التأكيد</span>
-              <span dir="ltr" className="font-mono font-semibold text-[#0F2130]">{confirmedCode}</span>
-            </div>
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#4B6175]">السيارة</span>
-              <span className="font-medium text-[#0F2130] truncate max-w-[60%] text-end">
-                {activeVehicle.makeModel} · {activeVehicle.color}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#4B6175]">الموعد</span>
-              <span className="font-medium text-[#0F2130] tabular-nums">
-                {formatDateReadable(date)} · {timeSlot}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#4B6175]">الباقة والفريق</span>
-              <span className="font-medium text-[#0F2130] text-end">
-                {selectedPkg.name} · {unitMeta.shortLabel}
-              </span>
-            </div>
-            {resolvedSector && (
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-[#4B6175]">القطاع</span>
-                <span className="font-medium text-[#0F2130] truncate max-w-[65%] text-end">
-                  {resolvedSector.name}
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div className="mt-6 flex flex-col sm:flex-row gap-3">
-            <button
-              type="button"
-              onClick={() => setConfirmedCode(null)}
-              className="flex-1 min-h-[48px] px-5 rounded-2xl clay-btn-soft text-sm font-semibold text-[#0F2130] cursor-pointer"
-            >
-              احجز غسلة أخرى
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setConfirmedCode(null);
-                onGoToBookings();
-              }}
-              className="flex-1 min-h-[48px] px-5 rounded-2xl theme-btn-primary text-sm font-semibold cursor-pointer"
-            >
-              عرض مواعيدي
-            </button>
-          </div>
-        </div>
-      </section>
+      <BookingSuccessCard
+        confirmedCode={confirmedCode}
+        packageId={packageId}
+        selectedPkg={selectedPkg}
+        unitLabel={unitMeta.label}
+        unitShortLabel={unitMeta.shortLabel}
+        vehicleLabel={`${activeVehicle.makeModel} · ${activeVehicle.color}`}
+        date={date}
+        timeSlot={timeSlot}
+        resolvedSector={resolvedSector}
+        onBookAnother={() => setConfirmedCode(null)}
+        onGoToBookings={() => {
+          setConfirmedCode(null);
+          onGoToBookings();
+        }}
+      />
     );
   }
 

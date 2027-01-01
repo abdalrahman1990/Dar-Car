@@ -617,6 +617,169 @@
   transform-origin: center;
 }
 
+/* Booking Confirmation Celebratory Choreography */
+@keyframes confirm-card-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(20px) scale(0.95);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.012);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes confirm-medallion-enter {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-14deg);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1.12) rotate(4deg);
+  }
+  82% {
+    transform: scale(0.96) rotate(-1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes confirm-check-draw {
+  0% {
+    stroke-dashoffset: 38;
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes confirm-ring-expand {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+@keyframes confirm-particle-burst {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.35) rotate(0deg);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(calc(var(--tx) * 0.45), calc(var(--ty) * 0.45)) scale(1.1) rotate(calc(var(--rot) * 0.4));
+  }
+  75% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--tx), calc(var(--ty) + 18px)) scale(0.55) rotate(var(--rot));
+  }
+}
+
+@keyframes confirm-rise-in {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes confirm-sheen-pass {
+  0% {
+    transform: translateX(135%);
+  }
+  100% {
+    transform: translateX(-135%);
+  }
+}
+
+.confirm-card-in {
+  animation: confirm-card-enter 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.confirm-medallion-pop {
+  animation: confirm-medallion-enter 640ms cubic-bezier(0.34, 1.56, 0.64, 1) 80ms both;
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.confirm-medallion-pop:hover {
+  transform: scale(1.06);
+}
+
+.confirm-medallion-pop:active {
+  transform: scale(0.94);
+}
+
+.confirm-check-stroke {
+  stroke-dasharray: 38;
+  stroke-dashoffset: 38;
+  animation: confirm-check-draw 460ms cubic-bezier(0.22, 1, 0.36, 1) 290ms forwards;
+}
+
+.confirm-ring {
+  position: absolute;
+  width: 78px;
+  height: 78px;
+  border-radius: 9999px;
+  border: 2px solid var(--pkg-accent-mid);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.confirm-ring-1 {
+  animation: confirm-ring-expand 900ms cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards;
+}
+
+.confirm-ring-2 {
+  animation: confirm-ring-expand 1000ms cubic-bezier(0.16, 1, 0.3, 1) 340ms forwards;
+}
+
+.confirm-particle {
+  opacity: 0;
+  pointer-events: none;
+  animation: confirm-particle-burst 920ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.confirm-rise {
+  animation: confirm-rise-in 480ms cubic-bezier(0.22, 1, 0.36, 1) var(--rise-delay, 0ms) both;
+}
+
+.confirm-sheen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    112deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.62) 50%,
+    transparent 70%
+  );
+  transform: translateX(135%);
+  animation: confirm-sheen-pass 880ms cubic-bezier(0.22, 1, 0.36, 1) 520ms forwards;
+}
+
 .date-scroller-mask {
   mask-image: linear-gradient(to left, transparent 0%, #000 3%, #000 97%, transparent 100%);
   -webkit-mask-image: linear-gradient(to left, transparent 0%, #000 3%, #000 97%, transparent 100%);
@@ -627,18 +790,30 @@
   .theme-btn-primary,
   .theme-slot-idle,
   .theme-date-idle,
-  .package-sheen::after {
+  .package-sheen::after,
+  .confirm-medallion-pop {
     transition-duration: 0.01ms !important;
   }
 
-  .package-sheen::after {
+  .package-sheen::after,
+  .confirm-sheen::after,
+  .confirm-particle,
+  .confirm-ring {
     display: none;
+  }
+
+  .confirm-check-stroke {
+    stroke-dashoffset: 0;
   }
 
   .animate-slot-select,
   .animate-check-pop,
   .animate-booking-in,
-  .animate-price-pop {
+  .animate-price-pop,
+  .confirm-card-in,
+  .confirm-medallion-pop,
+  .confirm-check-stroke,
+  .confirm-rise {
     animation: none !important;
   }
 }
